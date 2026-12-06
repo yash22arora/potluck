@@ -6,11 +6,16 @@
 
 ## What this is
 
-A Telegram group member that reads the group's conversation, works out whether
-tonight is **cook-in**, **order-in** or **eat-out**, and then acts on that over
-the [Swiggy MCP](https://mcp.swiggy.com/builders/docs/) — an Instamart basket, a
-food order, or a Dineout table. It never spends money without a human tapping
-confirm in the group.
+A dinner room for flatmates, opened from a link in any browser — no app to
+install. It reads what the group says and taps, works out whether tonight is
+**cook-in**, **order-in** or **eat-out**, and then acts on that over the
+[Swiggy MCP](https://mcp.swiggy.com/builders/docs/) — an Instamart basket, a
+food order, or a Dineout table. It never spends money without a flatmate tapping
+confirm in the room. Confirmed orders feed a pending-splits list.
+
+(Until Dec 6, 2026 the interface was planned as a Telegram bot. It changed
+because the group talks on WhatsApp and installing Telegram just for dinner is
+the onboarding friction. WhatsApp's own API is out because of its limits.)
 
 It is a learning project first: the goal is production-grade agent engineering
 (durable state, human-in-the-loop, memory, evals, idempotent side effects), with
@@ -20,31 +25,42 @@ a genuinely useful product as the forcing function.
 
 These are the rules the design exists to serve. Do not quietly relax them.
 
-1. **Nothing spends money without a human tap.** Every irreversible action
-   pauses the graph and asks the group. `DRY_RUN` defaults to `true`.
-2. **The relevance gate runs before any LLM sees a message.** Group chat is
-   private; only food-relevant messages leave the database. Optimise the gate
-   for *recall*, not precision.
+1. **Nothing spends money without a flatmate's tap.** Every irreversible action
+   pauses the graph and asks the room. Guests vote and suggest; only a
+   `flatmate` can confirm an order or change the address or payment method.
+   `DRY_RUN` defaults to `true`.
+2. **The intent classifier runs before the planner.** Every message gets a
+   cheap label first; only actionable ones reach the planner. Optimise for
+   *recall* on actionable labels, `amendment` above all — an amendment misread
+   as a new order is a duplicate, and Swiggy has no cancel tool.
 3. **Read before write.** No `place_food_order` / `checkout` / `book_table`
    without first checking the local ledger *and* Swiggy's own order history.
 4. **One config source.** Only `potluck/config.py` reads the environment.
    Everything else takes `get_settings()`. This is what makes self-hosting work.
 5. **No secrets, group IDs or addresses in the repo.** Ever.
+6. **Money arithmetic is code.** Split shares and totals are computed
+   deterministically in integer paise, never by a model.
 
 ## Architecture
 
 ```
-Telegram group ──► relevance gate ──► day-plan graph ──► order ledger ──► Swiggy MCP
-                        │                   │  ▲                              (Food /
-                    (drops most)            │  └── confirm tap from the group  Instamart /
-                                            │                                  Dineout)
-                   scheduler (17:30) ───────┘
-                                            │
-                              Postgres: checkpoints · memory · ledger
+web room (browser / PWA) ──► agent API ──► intent classifier ──► day-plan graph ──► order ledger ──► Swiggy MCP
+   ▲   live updates (SSE)                                          │  ▲                 │            (Food /
+   │                                                               │  └── confirm tap    └─► splits   Instamart /
+   └── web push nudge ◄── scheduler (17:30) ───────────────────────┘      (flatmates)                Dineout)
+                                                                   │
+                                          Postgres: checkpoints · memory · ledger · splits
 ```
 
-- **Gate** — a cheap model over a rolling window of the last few messages plus
-  the current plan state, so "same as yesterday" and "count me in" survive.
+- **Web room** — one room per group per evening, opened from an invite link.
+  Members tap their name once; the browser keeps a signed member token, locked
+  to the first device that claims the name. Roles: `flatmate`, `regular_guest`,
+  `one_time_guest`; guest links expire at the end of the night. "Share to
+  WhatsApp" uses the normal share sheet, not an API. The room is just one client
+  of the agent API.
+- **Intent classifier** — a cheap model over a rolling window of the last few
+  messages plus the current plan state. Labels: `vote`, `new_order`,
+  `amendment`, `address_change`, `split_settled`, `chatter`.
 - **Day-plan graph** — LangGraph `StateGraph`. State is one group's plan for one
   day. `thread_id = "{group_id}:{date}"`. Nodes: `interpret → propose → execute
   → record`. It `interrupt()`s at the proposal, so the process can die during
@@ -54,7 +70,12 @@ Telegram group ──► relevance gate ──► day-plan graph ──► order
   preferences, diets, cutoff time) with confidence + last-confirmed date; an
   episodic log of what actually happened each night; pgvector *only* for fuzzy
   recall ("the usual"). Patterns are derived in code from Swiggy order history,
-  not by asking a model to notice them.
+  not by asking a model to notice them. Keyed by `(group_id, member_id)`, with a
+  member scope and a group scope. One-time guests are thread-only; regular
+  guests opt in and are per-group; guests never feed group patterns. Each person
+  can see, edit and delete their own facts.
+- **Splits** — a ledger, not memory. One split per confirmed order, shares in
+  integer paise computed in code, settled by a tap or a "settled" message.
 
 ## Phases
 
@@ -63,17 +84,18 @@ Full plan with rationale: `docs/BUILD_PLAN.md`.
 | # | Phase | State |
 |---|-------|-------|
 | 0 | Skeleton that deploys | **done** |
-| 1 | Telegram in, echo out | next |
+| 1 | Web room, echo out (members, roles, guest links) | next |
 | 2 | Swiggy MCP client + OAuth, no agent | **done** |
 | 3 | Mock MCP server + `DRY_RUN` | |
 | 4 | Day-plan graph with `interrupt()` | the key phase |
-| 5 | Relevance gate + eval set | |
-| 6 | Memory | |
+| 5 | Intent classifier + eval set | |
+| 6 | Memory (member, group, guests) | |
 | 7 | Dedup, nudge, first real order | |
+| 7.5 | Pending splits | |
 | 8 | Observability + self-host packaging | |
 
 Rules of order: 3 strictly before 4. 5 and 6 may swap. 7 cannot move — it must
-exist before the first real order.
+exist before the first real order. 7.5 follows 7.
 
 ## Layout
 
@@ -95,7 +117,8 @@ tests/
 docs/
 ```
 
-Planned, not yet written: `telegram/`, `gate/`, `graph/`, `memory/`, `swiggy/mock.py`.
+Planned, not yet written: `api/room.py`, `web/` (room UI), `classifier/`,
+`graph/`, `memory/`, `splits/`, `swiggy/mock.py`.
 
 ## Commands
 
@@ -152,6 +175,20 @@ Other details: PKCE is S256 over a 32-byte verifier; scopes are `mcp:tools`,
 `mcp:resources`, `mcp:prompts`; the authorization code is single-use and lives
 120 seconds, so it is exchanged inside the callback handler; access to the three
 surfaces is granted per *user*, not per application.
+
+Ordering facts (from the `place_food_order` reference, checked Dec 2026):
+
+- **Payment methods:** UPI, cash on delivery, Swiggy Money (`SwiggyPay`). For
+  UPI, call `get_payment_options` first; `PENDING_PAYMENT` means *not placed*
+  until `confirm_order` succeeds.
+- **Confirmation steps Swiggy expects:** show the cart and costs, the payment
+  method and the delivery address, ask, and wait for a clear yes. This is the
+  same as non-negotiable 1.
+- **No cancel tool.** Cancellation is via Swiggy customer care. A duplicate
+  order cannot be undone, which is why the ledger and the `amendment` label
+  matter so much.
+- **Larger orders:** Swiggy's guidance is to send the user to the Swiggy app. A
+  big group cart is prepared, then handed off, not placed.
 
 ### MCP Python SDK 2.x
 
@@ -231,6 +268,13 @@ Design notes for whoever builds it (phase 4 or a small phase 3.5):
 Until then, `SWIGGY_DEV_ADDRESS_ID` in `.env` is a **development shim only**,
 used by the probe script. Nothing in the agent may read it.
 
+### Later, not in the current plan (raised Dec 6)
+
+- **Telegram adapter** on the same agent API, for groups that already use it.
+- **A flatmates super-app** (chores, laundry, shared expenses) that delegates
+  anything food-related to Potluck. Keeping the agent behind its own API is what
+  makes this possible later.
+
 ## Decisions already made (don't relitigate without reason)
 
 - **LangGraph, not bare LangChain** — the Postgres checkpointer and
@@ -250,8 +294,21 @@ used by the probe script. Nothing in the agent may read it.
 - **Swiggy tokens encrypted at rest**, not stored plaintext. A token is five
   days of spending authority.
 - **`account_key` on the token**, not a hardcoded single user. It is `"default"`
-  today and becomes the Telegram user id of whoever's Swiggy account pays once
+  today and becomes the member id of the flatmate whose Swiggy account pays once
   the group has members.
+- **Web room, not Telegram or WhatsApp (Dec 6, 2026).** No install, a link that
+  travels through the group's existing WhatsApp chat via the share sheet, and a
+  UI we control. The trade-off, accepted: people open a link instead of staying
+  in their chat, and on iPhone the evening push only reaches those who added the
+  room to their Home Screen.
+- **The agent sits behind its own API.** The web room is one client. A Telegram
+  adapter or a future flatmates super-app would be others; neither changes the
+  agent.
+- **Roles are data, not code paths.** `flatmate` / `regular_guest` /
+  `one_time_guest` on every person; permissions check the role.
+- **Splits are a ledger, not memory.** Exact numbers in a Postgres table with
+  an audit log; nothing about them in pgvector, and no model does the maths.
+  No Splitwise integration; a "Copy for Splitwise" summary instead.
 - **Token exchange sends form-encoded first, JSON on 4xx.** OAuth specifies
   form; Swiggy's docs show JSON. Trying both beats guessing.
 - **`tools/bootstrap_env.py` backfills .env** rather than only creating it, so
@@ -270,7 +327,12 @@ used by the probe script. Nothing in the agent may read it.
   reshapes phase 8.
 - ~~Swiggy MCP server URLs~~ — resolved, they are fixed and in the table above.
 - Production access is still gated on a demo video; localhost is whitelisted for
-  development, which is what phase 2 through 7 run against.
+  development, which is what phase 2 through 7 run against. Record the video at
+  the end of phase 4 and apply then.
+- Web push on iPhone needs the room added to the Home Screen, and a Home Screen
+  web app has storage separate from Safari, so members tap their name once more
+  there. Is a one-tap "add to Home Screen" prompt enough, or does the nudge also
+  need a non-push fallback beyond the WhatsApp link?
 
 ## Conventions
 

@@ -1,15 +1,18 @@
 # Potluck
 
-A Telegram group member that figures out what's for dinner and orders it.
+A dinner room for flatmates that figures out what's for dinner and orders it.
 
-It reads the group chat, works out whether tonight is cooking in, ordering in or
-going out, and then does something about it over the
-[Swiggy MCP](https://mcp.swiggy.com/builders/docs/) — a grocery basket, a food
-order, or a table booking. It never spends a rupee without someone tapping
-confirm in the group.
+Each evening the group gets a room, opened from a link in any browser — no app
+to install. Potluck reads what people say and tap there, works out whether
+tonight is cooking in, ordering in or going out, and then does something about
+it over the [Swiggy MCP](https://mcp.swiggy.com/builders/docs/) — a grocery
+basket, a food order, or a table booking. It remembers each flatmate's tastes
+(and regular guests', if they ask it to), never spends a rupee without a
+flatmate tapping confirm, and keeps a list of pending splits per order.
 
-> **Status: phase 0.** The skeleton deploys and answers a health check. There is
-> no agent yet. See the roadmap below.
+> **Status: phases 0 and 2 done.** The skeleton deploys, and the Swiggy MCP
+> client and OAuth work against real Instamart data. There is no agent yet.
+> Phase 1, the web room, is next. See the roadmap below.
 
 ## Why it exists
 
@@ -18,14 +21,16 @@ human-in-the-loop, memory, evals, and the unglamorous work of making a program
 that spends money impossible to make spend it twice. A group chat that argues
 about dinner every evening turned out to be a good excuse.
 
-## Design, in four rules
+## Design, in five rules
 
-1. Nothing spends money without a human tap. `DRY_RUN` defaults to `true`.
-2. A cheap relevance classifier runs before any LLM sees a message, so most of
-   the group's chat never leaves the database.
+1. Nothing spends money without a flatmate's tap. Guests can vote and suggest,
+   but not confirm. `DRY_RUN` defaults to `true`.
+2. A cheap intent classifier labels every message before the planner sees it,
+   tuned so a change to an order is never mistaken for a new one.
 3. Every order is checked against a local ledger *and* Swiggy's own order
    history before it is placed.
-4. Every secret comes from the environment, so you can run your own copy.
+4. Money maths is code: split shares are computed exactly, never by a model.
+5. Every secret comes from the environment, so you can run your own copy.
 
 ## Running it
 
@@ -73,13 +78,14 @@ docs/       the build plan
 | # | | |
 |---|---|---|
 | 0 | Skeleton that deploys | ✅ |
-| 1 | Telegram in, echo out | |
+| 1 | Web room: invite link, members, guests | |
 | 2 | Swiggy MCP client + OAuth | ✅ |
 | 3 | Mock MCP server, dry-run everything | |
 | 4 | The day-plan graph, with pause-and-confirm | |
-| 5 | Relevance gate + eval set | |
-| 6 | Memory: preferences, patterns, "the usual" | |
+| 5 | Intent classifier + eval set | |
+| 6 | Memory: per member and per group, "the usual" | |
 | 7 | Deduplication, the evening nudge, first real order | |
+| 7.5 | Pending splits, "Copy for Splitwise" | |
 | 8 | Traces, docs, one-command self-host | |
 
 Details and reasoning in [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md).

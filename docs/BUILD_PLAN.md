@@ -1,11 +1,21 @@
 # Build plan
 
-Eight phases. Each ends in something runnable you can show someone. Nothing
+Phases 0 to 8, plus 7.5. Each ends in something runnable you can show someone. Nothing
 spends real money before phase 7, and even then only behind `DRY_RUN=false`.
 
 Rules of order: **3 strictly before 4** (the mock is what makes the interesting
 phases fast and free). **5 and 6 may swap.** **7 cannot move** — deduplication
-has to exist before the first real order.
+has to exist before the first real order. **7.5 follows 7**; it can be built
+against the mock's orders earlier.
+
+> **Revised Dec 6, 2026.** The interface is now a web room, not Telegram:
+> people already talk in WhatsApp, and installing Telegram just for dinner is
+> the friction that kills onboarding. WhatsApp's own API is out because of its
+> limits. Phase 1 changed accordingly, phase 5 became an intent classifier,
+> phase 6 gained guests and a "what Potluck remembers about me" page, phase 7
+> gained the large-cart handoff, and phase 7.5 (pending splits) is new.
+
+---
 
 ---
 
@@ -32,18 +42,40 @@ redeploys it.
 
 ---
 
-## 1 — Telegram in, echo out
+## 1 — The web room, echo out
 
-Bot registered, `setWebhook` with a secret token, updates landing in a
-`messages` table with group, sender and timestamp. Reply to `/ping`.
+One room per group per evening, opened from a link in any browser. No app to
+install, no account to create.
 
-The interesting part is that Telegram retries on a slow response, so the handler
-must be idempotent — store the update id and ignore repeats.
+- **Invite link per group.** The first time someone opens it they tap their
+  name; the browser keeps a signed member token. The token is locked to the
+  first device that claims a name, with an optional PIN.
+- **Roles on every person:** `flatmate`, `regular_guest`, `one_time_guest`.
+  Guest links expire at the end of the night.
+- **Messages and taps** land in a `messages` table with group, member, role and
+  timestamp. Live updates to everyone in the room over server-sent events.
+- **Mostly buttons, plus a text box.** "I'm in", "skip", "cook / order / go
+  out", confirm. Typed text goes to the agent.
+- **"Share to WhatsApp"** opens WhatsApp's normal share sheet with tonight's
+  link filled in. No WhatsApp API anywhere.
+- **PWA manifest and service worker,** so anyone who adds the room to their
+  Home Screen can get the evening nudge as a web push. On iPhone, push only
+  works for Home Screen web apps.
+- **The agent sits behind its own HTTP API.** The room is one client of it; a
+  Telegram adapter, or a future flatmates super-app, would be others.
 
-**Done when** it echoes in a real group and duplicate deliveries do not create
-duplicate rows.
+The interesting part is the same lesson Telegram would have taught: clients
+retry. Every message carries a client-generated id and the server ignores
+repeats, so a flaky connection never double-posts.
 
-**You learn** webhook mechanics and at-least-once delivery.
+Cap the UI at one weekend. It is a means, not the project.
+
+**Done when** two phones in the same room see each other's messages live, a
+refresh or retry never duplicates a message, and yesterday's guest link no
+longer works.
+
+**You learn** real-time delivery, identity without accounts, and idempotent
+writes.
 
 ---
 
@@ -116,29 +148,41 @@ A LangGraph `StateGraph` whose state is one group's plan for one day: mode
 (undecided / cooking / ordering / going out), the proposed cart, who has weighed
 in. Nodes `interpret → propose → execute → record`. `AsyncPostgresSaver` as the
 checkpointer, `thread_id = "{group_id}:{date}"`, and `interrupt()` at the
-proposal so a Telegram button resumes it.
+proposal so a Confirm button in the room resumes it. Only a `flatmate` can
+press Confirm; guests can vote and suggest.
+
+Address selection (see `CLAUDE.md`, deferred requirements) lands here too: the
+same `interrupt()`, asked once and cached.
 
 **Done when** "let's order biryani" produces a proposal card, you restart the
 container mid-pause, and tapping Confirm still completes the order against the
 mock.
+
+Once this works against the mock, get two or three flatmates using the room for
+real (still dry-run), and record the demo video for Swiggy's production-access
+application.
 
 **You learn** durable execution and human-in-the-loop — the thing people mean
 when they say they have built an agent.
 
 ---
 
-## 5 — The relevance gate
+## 5 — The intent classifier
+
+The room is about dinner, so a relevance gate for privacy matters less than it
+did in a general group chat. What matters now is knowing *what kind* of message
+each one is, before the planner sees it.
 
 A cheap classifier over a rolling window of the last few messages plus the
-current plan state, so "same as yesterday" and "count me in" survive while the
-rest never leaves the database.
+current plan state. Labels: `vote` (in / out / cook / order / go out),
+`new_order`, `amendment`, `address_change`, `split_settled`, `chatter`.
 
-Build the labelled set *first*, then the classifier. Optimise for recall: a
-dropped relevant message is unrecoverable, a kept irrelevant one is just noise
-the planner ignores.
+Build the labelled set *first*, then the classifier. Optimise for recall on the
+actionable labels, `amendment` above all: an amendment misread as a new order is
+a duplicate order, and Swiggy has no cancel tool.
 
-**Done when** recall is above 0.95 on the eval set, most messages are dropped,
-and the score prints in CI.
+**Done when** recall on every actionable label is above 0.95 on the eval set,
+and the per-label scores print in CI.
 
 **You learn** model routing by cost, and eval discipline — a number you can
 point at instead of a vibe.
@@ -158,8 +202,30 @@ Three stores, deliberately different:
 Patterns ("Fridays are order-in") are derived by a scheduled job over
 `get_orders` history, in code. Not by asking a model to notice things.
 
-**Done when** it puts your brand of milk in the cart without being told, and can
-say which store that came from.
+**Two scopes, keyed by `(group_id, member_id)`:**
+
+- **Member** — likes, dislikes, dietary choices, the usual order, how often they
+  opt out.
+- **Group** — cook / order / go-out patterns by weekday, favourite restaurants,
+  typical budget, delivery address, the nightly episodes.
+
+**Guests:**
+
+- A `one_time_guest` shapes tonight's order and is forgotten when the night's
+  thread ends.
+- A `regular_guest` opts in with "remember me" and gets a member profile inside
+  that group only; profiles are never shared across groups. Archived after a
+  few months unseen.
+- Guests count towards headcount and the cart, never towards group patterns.
+  One party on a Friday must not teach Potluck that Fridays are for eight.
+
+**"What Potluck remembers about me"** — a page where each person sees, edits and
+deletes their own facts. Allergies are stored only if that person adds them
+there; the agent never infers them.
+
+**Done when** it puts your brand of milk in the cart without being told, can say
+which store that came from, and a regular guest's preferences come back on
+their next visit while a one-time guest's do not.
 
 **You learn** memory architecture, and the more useful half — where RAG is the
 wrong tool.
@@ -173,7 +239,18 @@ both the local ledger and Swiggy's `get_food_orders` / `get_booking_status`.
 
 When someone asks again, a model judges "new order or amendment" — and that
 judgement goes to the group as a question, never straight to an action. The
-17:30 nudge is the same `interrupt()` built in phase 4.
+17:30 nudge is the same `interrupt()` built in phase 4, delivered as a web push
+to anyone who added the room to their Home Screen, and as tonight's link for
+everyone else to share in WhatsApp.
+
+The stakes are higher than they look: Swiggy MCP has **no cancel tool**
+(cancellations go through customer care), so a duplicate cannot be undone.
+
+Before `place_food_order`, show the cart, the payment method (UPI, cash on
+delivery or Swiggy Money) and the delivery address, and wait for a clear yes —
+Swiggy's own guidance, and the same rule as ours. For a large group cart, follow
+Swiggy's guidance for larger orders: prepare the cart and hand off to the Swiggy
+app instead of placing it.
 
 **Done when** two people asking for dinner produces one order and one question,
 and a retry storm produces zero duplicates.
@@ -183,15 +260,54 @@ it with a card.
 
 ---
 
+## 7.5 — Pending splits
+
+Every confirmed order creates a split: order, date, total paid, and who paid
+(the paying account's flatmate, or whoever paid cash on delivery).
+
+- **Shares are computed in code, never by a model.** Personal items go to their
+  owner; shared dishes split among those who opted in that night; delivery,
+  packaging, taxes and coupon discounts spread in proportion to each share.
+  Integer paise, with any leftover paisa assigned deterministically so the
+  shares always sum to the bill.
+- **Guests** are covered by the flatmate who invited them unless switched per
+  order. **Instamart** shared items split equally among flatmates by default.
+- **A pending-splits page** lists unsettled orders with per-person amounts, and
+  a "Copy for Splitwise" button produces a ready-to-enter summary. No Splitwise
+  integration.
+- **Settling:** tap "Added to Splitwise", or type it in the room ("added
+  Friday's biryani to Splitwise"); the agent finds the order, asks if more than
+  one matches, and marks it settled on confirmation. Flatmates only.
+- **Audit log** of every change, with undo. Refunds and partial cancellations are
+  adjusted by hand, keeping the original.
+
+Splits are a ledger, not memory: a plain Postgres table with exact numbers, next
+to the dedup ledger. Nothing about them goes in pgvector.
+
+**Done when** a week of mock orders produces splits that sum exactly to every
+bill, and a natural-language "settled" marks the right order.
+
+**You learn** where an agent should not be doing the work, and how to say so.
+
+---
+
 ## 8 — Make it someone else's
 
 Langfuse traces, structured logs, a `.env.example` listing every knob, a README
 where setup is `docker compose up` plus one browser visit, and the demo video
-Swiggy asks for before granting production access.
+Swiggy asks for before granting production access (record it at the end of
+phase 4; apply then, not here).
 
-**Open question to resolve in phase 2:** Swiggy grants production access per
-developer. If every user needs their own OAuth client, "clone and run" has a gate
-in the middle. Worth emailing `builders@swiggy.in` early.
+The README carries the numbers: share of proposals accepted, duplicate orders
+(target zero), intent-classifier recall per label, cost per day, and splits that
+sum exactly.
+
+**Still open:** Swiggy grants production access per developer. If every user
+needs their own OAuth client, "clone and run" has a gate in the middle. Worth
+emailing `builders@swiggy.in` early.
+
+**Later, not now:** a Telegram adapter on the same agent API, and the flatmates
+super-app (chores, laundry, splits) that delegates food to Potluck.
 
 **Done when** someone who is not you runs it against their own group and their
 own credentials.
