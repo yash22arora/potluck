@@ -28,7 +28,7 @@ EXPIRY_SKEW = timedelta(minutes=10)
 class NeedsAuthorization(RuntimeError):
     """No usable token. The only cure is a human in a browser.
 
-    Carries the URL to send them to, so callers (the Telegram bot, the probe
+    Carries the URL to send them to, so callers (the room, the probe
     script) can surface it rather than just failing.
     """
 

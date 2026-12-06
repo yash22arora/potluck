@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#dfe4e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b2329" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Potluck">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&display=swap">
+  <link rel="stylesheet" href="/static/room.css">
+  <title>Potluck</title>
+</head>
+<body>
+  <main id="app" aria-live="polite">
+    <p class="loading">Opening tonight's room…</p>
+  </main>
+
+  <template id="tpl-join">
+    <section class="join">
+      <h1 class="join-group"></h1>
+      <p class="join-lead">Who are you? Tap your name once — this phone will remember it.</p>
+      <ul class="names" role="list"></ul>
+      <form class="pin-form" hidden>
+        <label for="pin">PIN for <span class="pin-name"></span></label>
+        <div class="row">
+          <input id="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" required>
+          <button type="submit">Use this phone</button>
+        </div>
+      </form>
+      <p class="error" role="alert" hidden></p>
+    </section>
+  </template>
+
+  <template id="tpl-guest">
+    <section class="join">
+      <h1 class="join-group"></h1>
+      <p class="join-lead">You're invited to dinner tonight. What should everyone call you?</p>
+      <form class="guest-form">
+        <label for="guest-name">Your name</label>
+        <input id="guest-name" maxlength="40" autocomplete="given-name" required>
+        <label class="check">
+          <input type="checkbox" id="guest-remember">
+          <span>Remember me for next time I'm over</span>
+        </label>
+        <button type="submit">Join tonight</button>
+      </form>
+      <p class="error" role="alert" hidden></p>
+    </section>
+  </template>
+
+  <template id="tpl-closed">
+    <section class="join">
+      <h1 class="join-group"></h1>
+      <p class="join-lead">This guest link was for one night and has expired. Ask whoever invited you for tonight's link.</p>
+    </section>
+  </template>
+
+  <template id="tpl-room">
+    <header class="top">
+      <div>
+        <h1 class="group-name"></h1>
+        <p class="tonight"></p>
+      </div>
+      <div class="top-actions">
+        <button class="share" type="button" hidden>Share</button>
+        <button class="menu-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Room options">⋯</button>
+      </div>
+    </header>
+
+    <nav class="menu" hidden>
+      <button type="button" data-cmd="guest" hidden>Invite a guest for tonight</button>
+      <button type="button" data-cmd="pin">Set a PIN for my name</button>
+      <button type="button" data-cmd="reset" hidden>Free up someone's name</button>
+    </nav>
+
+    <section class="plate" aria-label="Tonight so far">
+      <div class="thali">
+        <div class="katori" data-vote="cook"><b>0</b><span>cook</span></div>
+        <div class="katori" data-vote="order"><b>0</b><span>order in</span></div>
+        <div class="katori" data-vote="out"><b>0</b><span>go out</span></div>
+        <div class="centre"><b class="in-count">0</b><span>in tonight</span></div>
+      </div>
+      <p class="who"></p>
+    </section>
+
+    <p class="hint" hidden></p>
+
+    <ol class="feed" aria-label="Messages"></ol>
+
+    <footer class="dock">
+      <div class="votes" role="group" aria-label="Quick replies">
+        <button type="button" data-action="in" class="v-in">I'm in</button>
+        <button type="button" data-action="skip" class="v-skip">Skip</button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" data-action="cook">Cook</button>
+        <button type="button" data-action="order">Order</button>
+        <button type="button" data-action="out">Go out</button>
+      </div>
+      <p class="skip-note" hidden>You're skipping tonight. Tap I'm in to vote on dinner.</p>
+      <form class="composer">
+        <label class="sr" for="say">Message</label>
+        <input id="say" maxlength="1000" placeholder="Biryani from Paradise?" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+      <p class="status" role="status"></p>
+    </footer>
+  </template>
+
+  <script src="/static/room.js" defer></script>
+</body>
+</html>

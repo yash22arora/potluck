@@ -1,0 +1,312 @@
+/* Potluck's room.
+   One idea carries the look: tonight's tally is a steel thali, with a katori
+   for each way dinner can go. Everything else stays quiet so the plate reads
+   at a glance on a phone at 7pm. */
+
+:root {
+  --steel: #dfe4e8;
+  --surface: #f4f6f8;
+  --ink: #1e2a31;
+  --muted: #5b6770;
+  --line: #c5cdd3;
+  --turmeric: #e3a01b;
+  --turmeric-soft: #f7e3b5;
+  --leaf: #2e6b45;
+  --chilli: #b83a26;
+  --rim-hi: #ffffff;
+  --rim-lo: #aeb8bf;
+
+  --display: "Bricolage Grotesque", ui-rounded, system-ui, sans-serif;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --step--1: 0.8125rem;
+  --step-0: 1rem;
+  --step-1: 1.25rem;
+  --step-2: 1.75rem;
+  --step-3: 2.75rem;
+  --radius: 14px;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --steel: #1b2329;
+    --surface: #242e35;
+    --ink: #e7ecef;
+    --muted: #9aa6ae;
+    --line: #36424a;
+    --turmeric: #f0b43a;
+    --turmeric-soft: #4a3a17;
+    --leaf: #5fa477;
+    --chilli: #e0664f;
+    --rim-hi: #3a464e;
+    --rim-lo: #10161a;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* `hidden` must win over any display rule below. */
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  background: var(--steel);
+  color: var(--ink);
+  font: 400 var(--step-0)/1.45 var(--body);
+  -webkit-text-size-adjust: 100%;
+}
+
+#app {
+  max-width: 34rem;
+  margin: 0 auto;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) 1rem 0;
+}
+
+button, input { font: inherit; color: inherit; }
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 0.55rem 1rem;
+  min-height: 44px;
+}
+
+button:focus-visible, input:focus-visible {
+  outline: 3px solid var(--turmeric);
+  outline-offset: 2px;
+}
+
+button[type="submit"] {
+  background: var(--ink);
+  color: var(--steel);
+  border-color: var(--ink);
+  font-weight: 600;
+}
+
+input {
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 0.55rem 0.8rem;
+  width: 100%;
+}
+
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.loading { margin: 30vh auto 0; color: var(--muted); }
+.error { color: var(--chilli); margin: 0.75rem 0 0; }
+
+/* --- joining ------------------------------------------------------------ */
+
+.join { padding: 18vh 0 2rem; }
+
+.join-group {
+  font: 800 var(--step-3)/1 var(--display);
+  letter-spacing: -0.02em;
+  margin: 0 0 0.75rem;
+}
+
+.join-lead { color: var(--muted); margin: 0 0 1.5rem; max-width: 30ch; }
+
+.names {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.names button {
+  font: 700 var(--step-1)/1 var(--display);
+  padding: 0.85rem 1.3rem;
+}
+
+.names button[data-claimed="true"] { color: var(--muted); }
+.names small { display: block; font: 400 var(--step--1)/1.2 var(--body); margin-top: 0.3rem; }
+
+.pin-form, .guest-form { margin-top: 1.5rem; display: grid; gap: 0.6rem; }
+.pin-form .row { display: flex; gap: 0.5rem; }
+.pin-form input { width: 9rem; letter-spacing: 0.3em; }
+.check { display: flex; gap: 0.6rem; align-items: center; color: var(--muted); }
+.check input { width: 1.2rem; min-height: 0; }
+
+/* --- the room ----------------------------------------------------------- */
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 1rem 0 0.5rem;
+}
+
+.group-name { font: 800 var(--step-2)/1.05 var(--display); margin: 0; letter-spacing: -0.01em; }
+.tonight { margin: 0.2rem 0 0; color: var(--muted); }
+.top-actions { display: flex; gap: 0.4rem; }
+.menu-btn { width: 44px; padding: 0; font-size: 1.3rem; line-height: 1; }
+
+.menu {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0 0 0.5rem;
+  justify-items: end;
+}
+
+/* The thali. A plate with a rim, three katoris and the head-count in the
+   middle. Built from gradients so it costs nothing to load. */
+.plate { padding: 0.5rem 0 0.25rem; }
+
+.thali {
+  --d: min(74vw, 17rem);
+  position: relative;
+  width: var(--d);
+  height: var(--d);
+  margin: 0 auto;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 50%, var(--surface) 0 58%, transparent 58.5%),
+    radial-gradient(circle at 35% 30%, var(--rim-hi), var(--steel) 55%, var(--rim-lo));
+  box-shadow:
+    inset 0 2px 3px var(--rim-hi),
+    inset 0 -3px 6px var(--rim-lo),
+    0 10px 24px -14px rgb(30 42 49 / 0.45);
+}
+
+.katori {
+  position: absolute;
+  width: 31%;
+  height: 31%;
+  border-radius: 50%;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  background: radial-gradient(circle at 40% 35%, var(--rim-hi), var(--steel) 70%, var(--rim-lo));
+  box-shadow: inset 0 3px 6px var(--rim-lo), 0 1px 0 var(--rim-hi);
+  transition: background-color 200ms ease;
+}
+
+.katori b { font: 800 var(--step-2)/1 var(--display); }
+.katori span { font-size: 0.7rem; color: var(--muted); }
+.katori[data-vote="cook"] { left: 9%; top: 13%; }
+.katori[data-vote="order"] { right: 9%; top: 13%; }
+.katori[data-vote="out"] { left: 34.5%; bottom: 6%; }
+
+.katori.full {
+  background: radial-gradient(circle at 40% 35%, var(--turmeric-soft), var(--turmeric) 85%);
+}
+.katori.full span { color: var(--ink); }
+.katori.lead { outline: 3px solid var(--turmeric); outline-offset: 3px; }
+
+.centre {
+  position: absolute;
+  left: 50%;
+  top: 47%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  pointer-events: none;
+}
+.centre b { display: block; font: 800 var(--step-3)/0.9 var(--display); }
+.centre span { font-size: var(--step--1); color: var(--muted); }
+
+.who {
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--step--1);
+  margin: 0.6rem auto 0;
+  max-width: 28rem;
+  min-height: 1.2em;
+}
+
+.hint {
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.8rem;
+  font-size: var(--step--1);
+  color: var(--muted);
+  margin: 0.75rem 0 0;
+}
+
+/* --- the conversation --------------------------------------------------- */
+
+.feed {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0 0 1rem;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.msg { max-width: 82%; }
+.msg .who-said { font-size: 0.75rem; color: var(--muted); margin: 0 0 0.15rem 0.6rem; }
+.msg .bubble {
+  background: var(--surface);
+  padding: 0.5rem 0.8rem;
+  border-radius: var(--radius);
+  border-bottom-left-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.msg.mine { align-self: flex-end; }
+.msg.mine .who-said { display: none; }
+.msg.mine .bubble {
+  background: var(--turmeric-soft);
+  border-radius: var(--radius);
+  border-bottom-right-radius: 4px;
+}
+.msg.pending .bubble { opacity: 0.55; }
+.msg.failed .bubble { outline: 1px solid var(--chilli); }
+
+.msg.potluck .bubble {
+  background: transparent;
+  border-left: 3px solid var(--leaf);
+  border-radius: 0;
+  padding: 0.2rem 0.7rem;
+}
+.msg.potluck .who-said { color: var(--leaf); font-weight: 600; }
+
+.vote-line {
+  font-size: var(--step--1);
+  color: var(--muted);
+  padding: 0.1rem 0.6rem;
+}
+
+.empty { color: var(--muted); text-align: center; margin: 1.5rem 0; }
+
+/* --- the dock ----------------------------------------------------------- */
+
+.dock {
+  position: sticky;
+  bottom: 0;
+  background: var(--steel);
+  padding: 0.6rem 0 calc(0.6rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+
+.votes {
+  display: flex;
+  gap: 0.3rem;
+  overflow-x: auto;
+  padding-bottom: 0.5rem;
+  scrollbar-width: none;
+}
+.votes button { flex: none; padding: 0.45rem 0.7rem; font-size: 0.95rem; }
+.votes .sep { flex: none; width: 1px; background: var(--line); margin: 0.3rem 0.1rem; }
+.votes button[aria-pressed="true"] { background: var(--turmeric); border-color: var(--turmeric); color: #1e2a31; font-weight: 600; }
+.votes .v-skip[aria-pressed="true"] { background: var(--chilli); border-color: var(--chilli); color: #fff; }
+.votes button:disabled { opacity: 0.4; cursor: not-allowed; }
+.skip-note { margin: 0 0 0.5rem; font-size: var(--step--1); color: var(--muted); }
+
+.composer { display: flex; gap: 0.5rem; }
+.status { margin: 0.3rem 0 0; font-size: 0.75rem; color: var(--muted); min-height: 1em; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

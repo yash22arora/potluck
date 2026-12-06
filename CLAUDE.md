@@ -84,9 +84,9 @@ Full plan with rationale: `docs/BUILD_PLAN.md`.
 | # | Phase | State |
 |---|-------|-------|
 | 0 | Skeleton that deploys | **done** |
-| 1 | Web room, echo out (members, roles, guest links) | next |
+| 1 | Web room, echo out (members, roles, guest links) | **done** |
 | 2 | Swiggy MCP client + OAuth, no agent | **done** |
-| 3 | Mock MCP server + `DRY_RUN` | |
+| 3 | Mock MCP server + `DRY_RUN` | next |
 | 4 | Day-plan graph with `interrupt()` | the key phase |
 | 5 | Intent classifier + eval set | |
 | 6 | Memory (member, group, guests) | |
@@ -102,14 +102,20 @@ exist before the first real order. 7.5 follows 7.
 ```
 potluck/
   config.py      every env var, single source of truth
-  llm.py         get_chat_model("planner"|"gate") — provider-agnostic
+  llm.py         get_chat_model("planner"|"classifier") — provider-agnostic
   logging.py     structlog: console locally, JSON in deploy
-  main.py        FastAPI: / · /healthz · /readyz
+  main.py        FastAPI: / · /healthz · /readyz, mounts api/ and web/
   worker.py      APScheduler process (same image, different command)
   crypto.py      Fernet encryption for tokens at rest
   api/           swiggy_auth.py — /auth/swiggy/{start,callback,status}
+                 room.py — the room's /api (also the agent's whole API)
+                 errors.py — one error shape: {"error": {code, message}}
+  room/          clock · permissions · tokens · broker · service
+  agent/         RoomEvent in, replies out; echo.py until phase 4
+  web/           the room page: static HTML/CSS/JS, manifest, service worker
   swiggy/        servers · oauth · tokens · client
   scripts/       probe.py — talk to Swiggy with no agent involved
+                 group.py — create the flat, add flatmates, free up a name
   db/            base · models · session
 alembic/         async migrations, URL comes from config not alembic.ini
 docker/          Dockerfile + entrypoint.sh (web | worker | migrate)
@@ -117,8 +123,8 @@ tests/
 docs/
 ```
 
-Planned, not yet written: `api/room.py`, `web/` (room UI), `classifier/`,
-`graph/`, `memory/`, `splits/`, `swiggy/mock.py`.
+Planned, not yet written: `classifier/`, `graph/`, `memory/`, `splits/`,
+`swiggy/mock.py`.
 
 ## Commands
 
@@ -137,6 +143,10 @@ make auth                        # prints the URL that links a Swiggy account
 make probe c="status"            # token state, no network
 make probe c="tools instamart"   # list a surface's tools
 make probe c="search milk"       # call search_products
+
+make group c='create "Flat 4B" Yash Rohan'   # prints the room link
+make group c="list"                          # who's in, which names are claimed
+make dev                                     # web app on your Wi-Fi, auto-reload
 ```
 
 ## Swiggy MCP: the facts that shape the design
@@ -164,7 +174,7 @@ built around:
 2. **No refresh tokens in v1.** The access token lasts 5 days (`expires_in`
    432000) and then it is gone. Nothing can renew it in the background — a
    human has to open a browser. `SwiggyToken.needs_reauth` is how that
-   propagates; phase 7 must surface it in the group chat, not fail silently.
+   propagates; phase 7 must surface it in the room, not fail silently.
 3. **401 and 419 mean re-authorize, never retry.** 401 = expired or invalid,
    419 = session revoked, 403 = insufficient scope. `SwiggyClient` walks the
    exception chain for these and converts them into `NeedsAuthorization`.
@@ -280,8 +290,9 @@ used by the probe script. Nothing in the agent may read it.
 - **LangGraph, not bare LangChain** — the Postgres checkpointer and
   `interrupt()` are the entire reason. Nothing else here needs LangChain.
 - **Provider-agnostic models** — `init_chat_model` with `"provider:model"`
-  strings. Planner and gate are separate roles so phase 5 can put a cheap model
-  on the hot path without touching the planner.
+  strings. Planner and classifier are separate roles so phase 5 can put a cheap
+  model on the hot path without touching the planner. (`GATE_MODEL` is still
+  read as an alias for `CLASSIFIER_MODEL`.)
 - **One Postgres for everything** — checkpoints, memory, ledger, embeddings.
   pgvector is enabled in migration `0001`. No separate vector database.
 - **One image, three commands** — `docker/entrypoint.sh` switches on
@@ -306,6 +317,21 @@ used by the probe script. Nothing in the agent may read it.
   agent.
 - **Roles are data, not code paths.** `flatmate` / `regular_guest` /
   `one_time_guest` on every person; permissions check the role.
+- **Room identity (phase 1).** A member token is an HMAC-signed
+  `{person, group, device-hash}`, checked against the database on every
+  request, so resetting a name or a guest's night ending locks them out at once.
+  Only the SHA-256 of a device id is stored. PINs are PBKDF2.
+- **Live updates are SSE with a 2-minute ticket**, not the member token, in the
+  URL (EventSource can't send headers; tokens shouldn't land in access logs).
+  The client reconnects itself with a fresh ticket and `after=<last id>`; the
+  database is the truth and the in-process broker is only the fast path.
+- **In-process broker.** One web process per household, so a dict of queues.
+  More than one process → Postgres LISTEN/NOTIFY behind the same functions.
+- **A night ends at `NIGHT_ENDS_HOUR` (04:00) local**, not midnight, so the
+  12:30am argument stays in tonight's room. Guest links expire then.
+- **Idempotency is a unique constraint**, `(person_id, client_msg_id)`, with
+  `ON CONFLICT DO NOTHING`. A retry returns the original row and never reaches
+  the agent twice.
 - **Splits are a ledger, not memory.** Exact numbers in a Postgres table with
   an audit log; nothing about them in pgvector, and no model does the maths.
   No Splitwise integration; a "Copy for Splitwise" summary instead.

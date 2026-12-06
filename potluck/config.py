@@ -7,6 +7,7 @@ lets someone else run Potluck for their own group with nothing but a .env file.
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,14 +39,25 @@ class Settings(BaseSettings):
     # --- models ------------------------------------------------------------
     # "provider:model" strings, resolved by langchain's init_chat_model.
     planner_model: str = "anthropic:claude-sonnet-4-5"
-    gate_model: str = "openai:gpt-4o-mini"
+    # The cheap model that labels every message (phase 5). GATE_MODEL is the
+    # old name from the relevance-gate plan and is still accepted.
+    classifier_model: str = Field(
+        default="openai:gpt-4o-mini",
+        validation_alias=AliasChoices("classifier_model", "gate_model"),
+    )
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
 
-    # --- telegram (phase 1) ------------------------------------------------
-    telegram_bot_token: str | None = None
-    telegram_webhook_secret: str | None = None
+    # --- the room (phase 1) ------------------------------------------------
+    # Where people open the room. Used to build invite and guest links; when
+    # unset, links are built from the request's own address.
     public_base_url: str | None = None
+    # The household's clock. "Tonight" and "end of the night" are local ideas.
+    timezone: str = "Asia/Kolkata"
+    # A night belongs to the evening it started in until this hour the next
+    # morning, so a 1am "who's paying?" still lands in last night's room.
+    # Guest links expire at this hour too.
+    night_ends_hour: int = Field(default=4, ge=0, le=12)
 
     # --- security ----------------------------------------------------------
     # Used to derive the key that encrypts Swiggy tokens at rest.

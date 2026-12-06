@@ -2,7 +2,7 @@
 # is that you stop having to remember which.
 
 .DEFAULT_GOAL := help
-.PHONY: help install env auth probe up down logs migrate revision test lint fmt shell
+.PHONY: help install env auth probe group dev up down logs migrate revision test lint fmt shell
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -18,6 +18,12 @@ auth: ## Print the URL that connects a Swiggy account
 
 probe: ## Talk to Swiggy with no agent: make probe c="search milk"
 	uv run python -m potluck.scripts.probe $(c)
+
+group: ## Set up the flat: make group c='create "Flat 4B" Yash Rohan'
+	uv run python -m potluck.scripts.group $(c)
+
+dev: ## Run the web app on your Wi-Fi with reload (db from `make up` or local)
+	uv run uvicorn potluck.main:app --reload --host 0.0.0.0 --port 8000
 
 up: env ## Build and start db + api + worker
 	docker compose up --build -d

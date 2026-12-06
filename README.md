@@ -10,9 +10,10 @@ basket, a food order, or a table booking. It remembers each flatmate's tastes
 (and regular guests', if they ask it to), never spends a rupee without a
 flatmate tapping confirm, and keeps a list of pending splits per order.
 
-> **Status: phases 0 and 2 done.** The skeleton deploys, and the Swiggy MCP
-> client and OAuth work against real Instamart data. There is no agent yet.
-> Phase 1, the web room, is next. See the roadmap below.
+> **Status: phases 0, 1 and 2 done.** The skeleton deploys, the Swiggy MCP
+> client and OAuth work against real Instamart data, and the web room works:
+> invite links, guests, live updates, votes. The agent only echoes so far;
+> phase 3 (a fake Swiggy server) is next. See the roadmap below.
 
 ## Why it exists
 
@@ -55,10 +56,22 @@ make probe c="search milk"
 ```
 
 Swiggy tokens last five days and there are no refresh tokens, so that browser
-visit comes round again — the bot will ask you when it does.
+visit comes round again — Potluck will ask in the room when it does.
+
+Then create your flat and open the room:
+
+```bash
+make group c='create "Flat 4B" Yash Rohan Meera'
+# prints http://localhost:8000/r/<invite> — open it, tap your name
+```
+
+To try it on phones on the same Wi-Fi, set `PUBLIC_BASE_URL=http://<your-laptop's-ip>:8000`
+in `.env` before creating the group, so the links it prints point at your laptop.
+Adding the room to a Home Screen needs HTTPS — a tunnel such as `ngrok http 8000`
+does it.
 
 `/readyz` will tell you what's still missing (database, API keys). Model
-provider is configurable — `PLANNER_MODEL` and `GATE_MODEL` take
+provider is configurable — `PLANNER_MODEL` and `CLASSIFIER_MODEL` take
 `provider:model` strings, so Anthropic and OpenAI are both fine, and the two
 roles can come from different vendors.
 
@@ -66,6 +79,7 @@ roles can come from different vendors.
 
 ```
 potluck/    config · llm · logging · main (FastAPI) · worker (scheduler) · db
+            room (people, tokens, live updates) · api · web (the room page) · agent
 alembic/    async migrations
 docker/     Dockerfile + entrypoint (web | worker | migrate)
 docs/       the build plan
@@ -78,7 +92,7 @@ docs/       the build plan
 | # | | |
 |---|---|---|
 | 0 | Skeleton that deploys | ✅ |
-| 1 | Web room: invite link, members, guests | |
+| 1 | Web room: invite link, members, guests | ✅ |
 | 2 | Swiggy MCP client + OAuth | ✅ |
 | 3 | Mock MCP server, dry-run everything | |
 | 4 | The day-plan graph, with pause-and-confirm | |

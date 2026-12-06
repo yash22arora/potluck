@@ -1,12 +1,11 @@
 """The web process.
 
-Three routes for now, and that is the whole of phase 0:
-
     GET /healthz   is this process alive?      (never touches the database)
     GET /readyz    can it actually do its job? (database + model config)
     GET /          who am I?
 
-Phase 1 adds the Telegram webhook, phase 2 the Swiggy OAuth callback.
+Phase 2 added the Swiggy OAuth routes (/auth/swiggy/...); phase 1 the room:
+its API under /api and the page that uses it under /r and /g.
 """
 
 from contextlib import asynccontextmanager
@@ -15,8 +14,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from potluck import __version__
-from potluck.api import swiggy_auth
+from potluck import __version__, web
+from potluck.api import errors, room, swiggy_auth
 from potluck.config import get_settings
 from potluck.db.session import dispose_engine, get_engine
 from potluck.llm import configured_models, missing_api_keys
@@ -45,7 +44,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Potluck", version=__version__, lifespan=lifespan)
+errors.install(app)
 app.include_router(swiggy_auth.router)
+app.include_router(room.router)
+web.mount(app)
 
 
 @app.get("/")
