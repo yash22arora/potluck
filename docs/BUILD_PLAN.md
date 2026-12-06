@@ -42,7 +42,7 @@ redeploys it.
 
 ---
 
-## 1 — The web room, echo out
+## 1 — The web room, echo out ✅
 
 One room per group per evening, opened from a link in any browser. No app to
 install, no account to create.
@@ -123,7 +123,7 @@ shaped the code more than the happy path did:
 **You learn** MCP from the client side, and a real OAuth handshake — including
 the unglamorous half, which is what a client does when authorization runs out.
 
-## 3 — A fake Swiggy you control
+## 3 — A fake Swiggy you control ✅
 
 Your own MCP server mirroring the real tool schemas, with switches for
 out-of-stock, `PENDING_PAYMENT`, a taken Dineout slot, and a timeout.
@@ -137,6 +137,21 @@ failure happen on demand.
 
 **You learn** the protocol properly — writing a server teaches it far better
 than calling one does.
+
+**What got built (Dec 6, 2026).** `potluck/swiggy/fake/`: an MCP server per
+surface (low-level `mcp.server.Server`, reached in-process over the SDK's memory
+transport), a `World` that holds the carts, orders, bookings and switches, and
+handlers for the tools the agent needs on all three surfaces. Two kinds of
+failure, deliberately in different places: Swiggy *saying no* (out of stock,
+closed restaurant, order too big, slot gone, likely duplicate) happens inside
+the server; the *connection* going wrong (timeout, timeout after success, 503,
+expired token) happens in a proxy on the client side, because that's where it
+happens for real. `timeout_after_success` is the important one: the caller sees
+a failure while Swiggy has the order, which is phase 7's whole problem.
+
+The schemas come from Swiggy's docs, so some are guesses. `make probe
+c="snapshot"` records the real ones; once a snapshot exists the fake serves
+Swiggy's own schemas and a contract test fails if the fake has drifted.
 
 ---
 

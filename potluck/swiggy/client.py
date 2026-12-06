@@ -8,6 +8,10 @@ one bites:
   * headers are no longer a parameter — you hand it a configured HTTP client,
     and the SDK's HTTP library is `httpx2`, a different package from `httpx`
 
+With DRY_RUN=true (the default) none of that runs: `SwiggyClient` talks to the
+fake servers in potluck/swiggy/fake over an in-memory transport instead, and no
+token is needed. See that package for the switches that make it misbehave.
+
 The value this module adds beyond the transport is what happens when the token
 stops working. Swiggy answers 401 (expired or invalid) or 419 (session revoked)
 and, since there are no refresh tokens, the only correct response is to mark the
@@ -27,6 +31,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from potluck.config import get_settings
 from potluck.logging import get_logger
 from potluck.swiggy import tokens
 from potluck.swiggy.servers import Surface, url_for
@@ -38,6 +43,18 @@ DEAD_TOKEN_STATUSES = {401, 419}
 
 # Generous read timeout because streamable HTTP holds SSE streams open.
 TIMEOUT = httpx2.Timeout(30.0, read=300.0)
+
+
+def _only_error(group: BaseExceptionGroup) -> BaseException | None:
+    """The one real error inside the SDK's task-group wrapping, if there is one."""
+    leaves: list[BaseException] = []
+
+    def walk(g: BaseExceptionGroup) -> None:
+        for exc in g.exceptions:
+            walk(exc) if isinstance(exc, BaseExceptionGroup) else leaves.append(exc)
+
+    walk(group)
+    return leaves[0] if len(leaves) == 1 else None
 
 
 def _status_in_exception_chain(exc: BaseException) -> int | None:
@@ -102,8 +119,35 @@ class SwiggyClient:
         self.db = db
         self.account_key = account_key
 
+    @property
+    def live(self) -> bool:
+        """False under DRY_RUN: every call goes to the fake Swiggy."""
+        return not get_settings().dry_run
+
     @asynccontextmanager
     async def _session(self, surface: Surface):
+        """A session for one call. The SDK runs every session inside a task group,
+        so whatever goes wrong mid-call (a timeout, a dead token) comes out wrapped
+        in an ExceptionGroup. Callers need to catch the error itself, so a lone
+        error is unwrapped here, the same way for the fake and for real Swiggy."""
+        try:
+            async with self._open(surface) as session:
+                yield session
+        except BaseExceptionGroup as group:
+            only = _only_error(group)
+            if only is None:
+                raise
+            raise only from None
+
+    @asynccontextmanager
+    async def _open(self, surface: Surface):
+        if not self.live:
+            from potluck.swiggy import fake
+
+            async with fake.session(surface) as session:
+                yield session
+            return
+
         token = await tokens.get_access_token(self.db, self.account_key)
         try:
             async with raw_session(surface, token) as session:
@@ -155,7 +199,7 @@ class SwiggyClient:
         name: str,
         arguments: dict[str, Any] | None = None,
     ):
-        log.info("swiggy_tool_call", surface=surface.value, tool=name)
+        log.info("swiggy_tool_call", surface=surface.value, tool=name, live=self.live)
         async with self._session(surface) as session:
             result = await session.call_tool(name, arguments or {})
         if result.is_error:

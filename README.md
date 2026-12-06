@@ -10,10 +10,11 @@ basket, a food order, or a table booking. It remembers each flatmate's tastes
 (and regular guests', if they ask it to), never spends a rupee without a
 flatmate tapping confirm, and keeps a list of pending splits per order.
 
-> **Status: phases 0, 1 and 2 done.** The skeleton deploys, the Swiggy MCP
-> client and OAuth work against real Instamart data, and the web room works:
-> invite links, guests, live updates, votes. The agent only echoes so far;
-> phase 3 (a fake Swiggy server) is next. See the roadmap below.
+> **Status: phases 0 to 3 done.** The skeleton deploys, the Swiggy MCP client
+> and OAuth work against real Instamart data, the web room works (invite links,
+> guests, live updates, votes), and a fake Swiggy stands in for the real one
+> whenever `DRY_RUN` is on, with every failure the agent must survive available
+> on demand. The agent only echoes so far; phase 4 (the day-plan graph) is next.
 
 ## Why it exists
 
@@ -51,8 +52,20 @@ Then connect a Swiggy account by opening
 
 ```bash
 make probe c="status"
-make probe c="tools instamart"
-make probe c="search milk"
+make probe c="snapshot"                        # records Swiggy's real tool schemas
+DRY_RUN=false make probe c="search milk"       # the real Instamart
+```
+
+With `DRY_RUN=true` (the default) every Swiggy call goes to a fake Swiggy
+instead, with seeded restaurants, groceries and tables. You can break it on
+purpose while the app runs:
+
+```bash
+make fake c="state"
+make fake c="out-of-stock m_raita"
+make fake c="upi pending"
+make fake c="fail checkout timeout_after_success"
+make fake c="reset"
 ```
 
 Swiggy tokens last five days and there are no refresh tokens, so that browser
@@ -80,6 +93,7 @@ roles can come from different vendors.
 ```
 potluck/    config · llm · logging · main (FastAPI) · worker (scheduler) · db
             room (people, tokens, live updates) · api · web (the room page) · agent
+            swiggy (client, OAuth, and fake/ — the stand-in used under DRY_RUN)
 alembic/    async migrations
 docker/     Dockerfile + entrypoint (web | worker | migrate)
 docs/       the build plan
@@ -94,7 +108,7 @@ docs/       the build plan
 | 0 | Skeleton that deploys | ✅ |
 | 1 | Web room: invite link, members, guests | ✅ |
 | 2 | Swiggy MCP client + OAuth | ✅ |
-| 3 | Mock MCP server, dry-run everything | |
+| 3 | Fake Swiggy MCP server, dry-run everything | ✅ |
 | 4 | The day-plan graph, with pause-and-confirm | |
 | 5 | Intent classifier + eval set | |
 | 6 | Memory: per member and per group, "the usual" | |

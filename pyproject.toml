@@ -24,6 +24,8 @@ dependencies = [
     # the MCP SDK 2.x transports use httpx2, which we import directly
     "httpx2>=2.12",
     "cryptography>=44.0",
+    # the fake Swiggy refuses bad arguments the way the real server does
+    "jsonschema>=4.23",
     # models (provider-agnostic via init_chat_model)
     "langchain>=0.3.7",
     "langchain-anthropic>=0.3",

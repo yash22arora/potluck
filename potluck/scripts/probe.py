@@ -5,6 +5,11 @@
     uv run python -m potluck.scripts.probe schema instamart search_products
     uv run python -m potluck.scripts.probe addresses
     uv run python -m potluck.scripts.probe search milk
+    uv run python -m potluck.scripts.probe snapshot
+
+With DRY_RUN=true (the default) every command except `snapshot` talks to the
+fake Swiggy in potluck/swiggy/fake — no token, no network. Set DRY_RUN=false in
+.env to probe the real servers.
 
 If there is no usable token it prints the URL to open and stops. That is the
 whole shape of this project's auth story: a program cannot fix an expired
@@ -25,7 +30,8 @@ from potluck.config import get_settings
 from potluck.db.session import dispose_engine, get_sessionmaker
 from potluck.logging import configure_logging
 from potluck.swiggy import tokens
-from potluck.swiggy.client import SwiggyClient
+from potluck.swiggy.client import SwiggyClient, raw_session
+from potluck.swiggy.fake.server import SNAPSHOT_DIR
 from potluck.swiggy.servers import Surface, all_urls
 
 USAGE = """usage: python -m potluck.scripts.probe <command> [args]
@@ -35,6 +41,8 @@ USAGE = """usage: python -m potluck.scripts.probe <command> [args]
   schema <surface> <tool>           print a tool's JSON input schema
   addresses                         saved addresses, with ids you can copy
   search <query>                    search_products (needs SWIGGY_DEV_ADDRESS_ID)
+  snapshot                          record the real tool schemas for the fake
+                                    (always live, list-only, needs `make auth`)
 
   surface is one of: food, instamart, dineout   (default: instamart)
 """
@@ -101,7 +109,11 @@ async def run(argv: list[str]) -> int:
     settings = get_settings()
 
     async with get_sessionmaker()() as db:
+        if command == "snapshot":
+            return await _snapshot(db)
+
         if command == "status":
+            print("mode:", "DRY_RUN — talking to the fake Swiggy" if settings.dry_run else "LIVE")
             print(json.dumps(await tokens.status(db), indent=2))
             print("\nsurfaces:", json.dumps(all_urls(), indent=2))
             print("dev address id:", settings.swiggy_dev_address_id or "(unset)")
@@ -142,7 +154,10 @@ async def run(argv: list[str]) -> int:
                 if not rest:
                     print("search needs a query, e.g. `search milk`")
                     return 2
-                if not settings.swiggy_dev_address_id:
+                address_id = (
+                    "addr_fake_home" if settings.dry_run else settings.swiggy_dev_address_id
+                )
+                if not address_id:
                     print(
                         "\n  search_products needs an addressId.\n"
                         "  Run `make probe c=addresses`, then put one in .env as\n"
@@ -153,7 +168,7 @@ async def run(argv: list[str]) -> int:
                 result = await client.call_tool(
                     Surface.INSTAMART,
                     "search_products",
-                    {"query": " ".join(rest), "addressId": settings.swiggy_dev_address_id},
+                    {"query": " ".join(rest), "addressId": address_id},
                 )
                 print(_render(result))
                 return 1 if getattr(result, "is_error", False) else 0
@@ -166,6 +181,41 @@ async def run(argv: list[str]) -> int:
             print("  Open this in a browser, then run the command again:\n")
             print(f"    {_authorize_hint(exc.account_key)}\n")
             return 1
+
+
+async def _snapshot(db) -> int:
+    """Record every real tool's name, description and input schema.
+
+    Always live, whatever DRY_RUN says: listing tools is read-only and that is
+    all this does. The files contain Swiggy's tool definitions and nothing about
+    the account, so they are safe to commit.
+    """
+    try:
+        token = await tokens.get_access_token(db)
+    except tokens.NeedsAuthorization as exc:
+        print(f"\n  Not authorized: {exc}\n  Open this, then run again:\n")
+        print(f"    {_authorize_hint(exc.account_key)}\n")
+        return 1
+    SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    for surface in Surface:
+        async with raw_session(surface, token) as session:
+            result = await session.list_tools()
+        tools = sorted(
+            (
+                {
+                    "name": t.name,
+                    "description": (t.description or "").strip(),
+                    "input_schema": t.input_schema,
+                }
+                for t in result.tools
+            ),
+            key=lambda t: t["name"],
+        )
+        path = SNAPSHOT_DIR / f"{surface.value}.json"
+        path.write_text(json.dumps({"surface": surface.value, "tools": tools}, indent=2) + "\n")
+        print(f"  {surface.value:<10} {len(tools):>3} tools → {path}")
+    print("\n  Now run `make test`: the contract test compares the fake with these.")
+    return 0
 
 
 async def _main() -> int:

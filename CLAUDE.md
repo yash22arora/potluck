@@ -86,8 +86,8 @@ Full plan with rationale: `docs/BUILD_PLAN.md`.
 | 0 | Skeleton that deploys | **done** |
 | 1 | Web room, echo out (members, roles, guest links) | **done** |
 | 2 | Swiggy MCP client + OAuth, no agent | **done** |
-| 3 | Mock MCP server + `DRY_RUN` | next |
-| 4 | Day-plan graph with `interrupt()` | the key phase |
+| 3 | Fake Swiggy MCP server + `DRY_RUN` | **done** |
+| 4 | Day-plan graph with `interrupt()` | next, the key phase |
 | 5 | Intent classifier + eval set | |
 | 6 | Memory (member, group, guests) | |
 | 7 | Dedup, nudge, first real order | |
@@ -110,12 +110,16 @@ potluck/
   api/           swiggy_auth.py — /auth/swiggy/{start,callback,status}
                  room.py — the room's /api (also the agent's whole API)
                  errors.py — one error shape: {"error": {code, message}}
+                 fake_swiggy.py — /fake-swiggy/... switches (DRY_RUN, not prod)
   room/          clock · permissions · tokens · broker · service
   agent/         RoomEvent in, replies out; echo.py until phase 4
   web/           the room page: static HTML/CSS/JS, manifest, service worker
   swiggy/        servers · oauth · tokens · client
+    fake/        world (state + switches) · tools (handlers + schemas)
+                 server (MCP servers, FakeSession) · snapshot/ (real schemas)
   scripts/       probe.py — talk to Swiggy with no agent involved
                  group.py — create the flat, add flatmates, free up a name
+                 fake.py — flip the running app's fake Swiggy switches
   db/            base · models · session
 alembic/         async migrations, URL comes from config not alembic.ini
 docker/          Dockerfile + entrypoint.sh (web | worker | migrate)
@@ -123,8 +127,7 @@ tests/
 docs/
 ```
 
-Planned, not yet written: `classifier/`, `graph/`, `memory/`, `splits/`,
-`swiggy/mock.py`.
+Planned, not yet written: `classifier/`, `graph/`, `memory/`, `splits/`.
 
 ## Commands
 
@@ -142,7 +145,13 @@ make env                         # safe to re-run: backfills new keys, keeps you
 make auth                        # prints the URL that links a Swiggy account
 make probe c="status"            # token state, no network
 make probe c="tools instamart"   # list a surface's tools
-make probe c="search milk"       # call search_products
+make probe c="search milk"       # call search_products (the fake, under DRY_RUN)
+make probe c="snapshot"          # record Swiggy's real tool schemas (always live)
+DRY_RUN=false make probe c="search milk"   # the real thing
+
+make fake c="state"                              # the fake Swiggy's carts, orders, switches
+make fake c="fail checkout timeout_after_success"   # break the next call to a tool
+make fake c="out-of-stock m_raita"  /  c="upi pending"  /  c="reset"
 
 make group c='create "Flat 4B" Yash Rohan'   # prints the room link
 make group c="list"                          # who's in, which names are claimed
@@ -230,6 +239,32 @@ into a JSON-RPC error and **the HTTP status is lost**. That is why
 `SwiggyClient` falls back to `_ask_server_about_token` — a plain GET on the
 surface URL that reads only the status line — instead of trying to infer 401
 from an error message.
+
+### The fake Swiggy (phase 3)
+
+`DRY_RUN=true` sends every `SwiggyClient` call to `potluck/swiggy/fake` instead
+of the network. The agent can't tell: same client, same tool names, same
+`{success, data, message}` envelope, same exceptions. Tests force `DRY_RUN` on
+and `tests/conftest.py` fails any test that opens a non-local connection.
+
+- **Two kinds of failure, in two places.** Swiggy saying no (out of stock,
+  closed, order over the limit, slot taken, likely duplicate) is a handler
+  returning an error envelope. The connection going wrong (`timeout`,
+  `timeout_after_success`, `server_error`, `token_expired`) is injected by
+  `FakeSession` on the client side of the wire, which is where it happens for
+  real. `timeout_after_success` runs the call and *then* times out: the caller
+  sees a failure while the order exists. Phase 7 is built against that.
+- **Deterministic.** Ids count up from 1001 and `world().reset()` puts it all
+  back, so the same calls give the same answers.
+- **Schemas are the docs' until a snapshot exists.** `make probe c="snapshot"`
+  writes `potluck/swiggy/fake/snapshot/<surface>.json` from the live servers
+  (list-only, nothing called). The fake then advertises Swiggy's own schemas,
+  and `test_the_fake_matches_real_swiggy` fails if a faked tool is missing or
+  its parameters differ. Known guess: `update_food_cart`'s `cartItems` fields.
+- **The SDK wraps errors raised mid-call in an ExceptionGroup** (sessions run in
+  a task group). `SwiggyClient._session` unwraps a lone error, for the fake and
+  real Swiggy alike, so callers catch `TimeoutError` or `NeedsAuthorization`
+  directly.
 
 Tokens are encrypted at rest with Fernet, keyed off `SECRET_KEY`. Changing that
 variable invalidates every stored token — the cure is re-authorizing, and
@@ -332,6 +367,11 @@ used by the probe script. Nothing in the agent may read it.
 - **Idempotency is a unique constraint**, `(person_id, client_msg_id)`, with
   `ON CONFLICT DO NOTHING`. A retry returns the original row and never reaches
   the agent twice.
+- **The fake lives in-process (Dec 6, 2026).** It's a real MCP server reached
+  over the SDK's in-memory transport, not a separate process on a port: no
+  network in tests, no second thing to start, and the switches are plain Python
+  (`fake.world()`), with `/fake-swiggy/...` and `make fake` for a running app.
+  The routes are only mounted with `DRY_RUN` on and `ENV` not `prod`.
 - **Splits are a ledger, not memory.** Exact numbers in a Postgres table with
   an audit log; nothing about them in pgvector, and no model does the maths.
   No Splitwise integration; a "Copy for Splitwise" summary instead.

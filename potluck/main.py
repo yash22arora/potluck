@@ -5,7 +5,8 @@
     GET /          who am I?
 
 Phase 2 added the Swiggy OAuth routes (/auth/swiggy/...); phase 1 the room:
-its API under /api and the page that uses it under /r and /g.
+its API under /api and the page that uses it under /r and /g. Phase 3 adds
+/fake-swiggy/..., the fake's switches, but only under DRY_RUN outside prod.
 """
 
 from contextlib import asynccontextmanager
@@ -15,7 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from potluck import __version__, web
-from potluck.api import errors, room, swiggy_auth
+from potluck.api import errors, fake_swiggy, room, swiggy_auth
 from potluck.config import get_settings
 from potluck.db.session import dispose_engine, get_engine
 from potluck.llm import configured_models, missing_api_keys
@@ -48,6 +49,10 @@ errors.install(app)
 app.include_router(swiggy_auth.router)
 app.include_router(room.router)
 web.mount(app)
+
+# Switches for the fake Swiggy exist only where the fake is what's being used.
+if get_settings().dry_run and get_settings().env != "prod":
+    app.include_router(fake_swiggy.router)
 
 
 @app.get("/")

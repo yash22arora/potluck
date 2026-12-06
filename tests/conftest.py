@@ -12,6 +12,7 @@ no server is reachable — so `make test` still works on a laptop without
 
 import asyncio
 import os
+import socket
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
-# Before anything imports settings: tokens are signed with this.
+# Before anything imports settings: tokens are signed with this, and Swiggy is
+# always the fake. A test must never be able to reach mcp.swiggy.com, whatever
+# your .env says.
 os.environ.setdefault("SECRET_KEY", "test-secret-not-for-production")
+os.environ["DRY_RUN"] = "true"
 
 from potluck.config import Settings, get_settings  # noqa: E402
 
@@ -43,6 +47,39 @@ get_settings.cache_clear()
 from potluck.db.session import dispose_engine, get_engine, get_sessionmaker  # noqa: E402
 
 ROOM_TABLES = "messages, people, guest_links, groups"
+LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "0.0.0.0", make_url(TEST_DATABASE_URL).host}
+
+
+class NetworkBlocked(RuntimeError):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Phase 3's "done when": the suite runs with no network. Any connection
+    to anything but this machine fails the test that made it."""
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def _check(sock, address):
+        if sock.family == getattr(socket, "AF_UNIX", None):
+            return
+        host = address[0] if isinstance(address, tuple) else address
+        if host not in LOCAL_HOSTS:
+            raise NetworkBlocked(f"tests may not reach the network (tried {host})")
+
+    def connect(sock, address):
+        _check(sock, address)
+        return real_connect(sock, address)
+
+    def connect_ex(sock, address):
+        _check(sock, address)
+        return real_connect_ex(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
