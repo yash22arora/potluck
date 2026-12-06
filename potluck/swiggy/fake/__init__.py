@@ -25,7 +25,7 @@ The switches, all on `world()`:
         "timeout_after_success"   it worked, but the caller sees a timeout
         "server_error"            Swiggy answers with an error result
         "token_expired"           the session is refused (401)
-    order_limit_inr                          carts above this are refused
+    refuse_orders(reason)                    place_food_order / checkout refuse
     reset()                                  back to the seeded start
 
 The second timeout is the one that matters most: an order that was placed

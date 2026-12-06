@@ -11,7 +11,7 @@ next to real money. `make fake c="..."` is the friendly way to call them.
     POST /fake-swiggy/out-of-stock  {"ids": ["m_raita", "sku_milk_1l"]}
     POST /fake-swiggy/upi           {"mode": "pending"}
     POST /fake-swiggy/slot-taken    {"slot_ids": [1120621930]}
-    POST /fake-swiggy/order-limit   {"inr": 500}
+    POST /fake-swiggy/refuse        {"reason": "Not permitted for this account."}  (null clears)
 """
 
 from fastapi import APIRouter, HTTPException
@@ -41,8 +41,8 @@ class Slots(BaseModel):
     slot_ids: list[int]
 
 
-class Limit(BaseModel):
-    inr: int = Field(ge=0)
+class Refusal(BaseModel):
+    reason: str | None = Field(default=None, min_length=1)
 
 
 @router.get("/state")
@@ -91,7 +91,7 @@ async def slot_taken(body: Slots) -> dict:
     return fake.world().describe()
 
 
-@router.post("/order-limit")
-async def order_limit(body: Limit) -> dict:
-    fake.world().order_limit_inr = body.inr
+@router.post("/refuse")
+async def refuse(body: Refusal) -> dict:
+    fake.world().refuse_orders(body.reason)
     return fake.world().describe()

@@ -7,7 +7,8 @@
     make fake c="out-of-stock m_raita sku_milk_1l"
     make fake c="upi pending"                             # or succeeds / fails
     make fake c="slot-taken 1120621930"
-    make fake c="limit 500"                               # order limit in ₹
+    make fake c="refuse Not permitted for this account"   # orders fail with that
+    make fake c="refuse"                                  # ...and back to normal
     make fake c="reset"
 
 Talks to the app at PUBLIC_BASE_URL (or http://localhost:8000), which must be
@@ -42,8 +43,8 @@ def _request(argv: list[str]) -> tuple[str, str, dict | None] | None:
         return "POST", "/upi", {"mode": args[0]}
     if command == "slot-taken" and args:
         return "POST", "/slot-taken", {"slot_ids": [int(a) for a in args]}
-    if command == "limit" and len(args) == 1:
-        return "POST", "/order-limit", {"inr": int(args[0])}
+    if command == "refuse":
+        return "POST", "/refuse", {"reason": " ".join(args) or None}
     return None
 
 

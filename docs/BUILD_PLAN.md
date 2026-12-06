@@ -153,6 +153,11 @@ The schemas come from Swiggy's docs, so some are guesses. `make probe
 c="snapshot"` records the real ones; once a snapshot exists the fake serves
 Swiggy's own schemas and a contract test fails if the fake has drifted.
 
+The first snapshot did its job: 11 failures, all real. Food calls need a
+location, payment status is checked by `paasId` and settles the order itself,
+a missing payment method is rejected, and there is no cart-value limit (the
+"large orders go to the app" reading of the docs was wrong).
+
 ---
 
 ## 4 — The day-plan graph
@@ -263,9 +268,12 @@ The stakes are higher than they look: Swiggy MCP has **no cancel tool**
 
 Before `place_food_order`, show the cart, the payment method (UPI, cash on
 delivery or Swiggy Money) and the delivery address, and wait for a clear yes —
-Swiggy's own guidance, and the same rule as ours. For a large group cart, follow
-Swiggy's guidance for larger orders: prepare the cart and hand off to the Swiggy
-app instead of placing it.
+Swiggy's own guidance, and the same rule as ours. There's no cart-value limit to
+plan around; if Swiggy refuses an order for the account, relay its reason.
+
+After a timeout, Swiggy's own rule is the dedup rule: never place again; check
+`get_food_orders` with `activeOnly=true`, and if the order isn't there, ask
+before retrying rather than assume it failed.
 
 **Done when** two people asking for dinner produces one order and one question,
 and a retry storm produces zero duplicates.

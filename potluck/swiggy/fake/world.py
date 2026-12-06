@@ -199,7 +199,9 @@ class Failure:
 class World:
     # Switches.
     upi: str = "succeeds"
-    order_limit_inr: int = 2500
+    # Swiggy refuses an order "not permitted for this account" with a reason.
+    # There is no cart-value ceiling (the docs say so); this is the refusal.
+    order_refusal: str | None = None
     out_of_stock_ids: set[str] = field(default_factory=set)
     taken_slots: set[int] = field(default_factory=set)
     failures: dict[str, Failure] = field(default_factory=dict)
@@ -231,6 +233,11 @@ class World:
         self.failures[tool] = Failure(kind, times)
         return self
 
+    def refuse_orders(self, reason: str | None) -> World:
+        """Make place_food_order and checkout fail with `reason`; None clears it."""
+        self.order_refusal = reason
+        return self
+
     def take_failure(self, tool: str) -> str | None:
         """The failure to apply to this call of `tool`, if any, used up as it goes."""
         failure = self.failures.get(tool)
@@ -258,7 +265,7 @@ class World:
         """What /fake-swiggy/state shows: switches and a summary of state."""
         return {
             "upi": self.upi,
-            "order_limit_inr": self.order_limit_inr,
+            "order_refusal": self.order_refusal,
             "out_of_stock": sorted(self.out_of_stock_ids),
             "taken_slots": sorted(self.taken_slots),
             "failures": {

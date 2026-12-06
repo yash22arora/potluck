@@ -16,6 +16,7 @@ from potluck.swiggy.servers import Surface
 
 FOOD, IM, DO = Surface.FOOD, Surface.INSTAMART, Surface.DINEOUT
 HOME = "addr_fake_home"
+CASH = {"addressId": HOME, "paymentMethod": "Cash"}
 
 
 @pytest.fixture
@@ -66,7 +67,9 @@ async def test_each_surface_lists_its_tools(swiggy):
 async def test_bad_arguments_are_refused_like_the_real_server(swiggy):
     message = error(await swiggy.call_tool(FOOD, "search_restaurants", {"addressId": HOME}))
     assert "'query' is a required property" in message
-    assert "addressId" in error(await swiggy.call_tool(FOOD, "search_restaurants", {"query": "x"}))
+    # Food wants an addressId or a latitude/longitude pair, and says so.
+    no_location = error(await swiggy.call_tool(FOOD, "search_restaurants", {"query": "x"}))
+    assert "is not valid under any of the given schemas" in no_location
 
 
 async def test_addresses_decline_to_guess(swiggy):
@@ -75,11 +78,22 @@ async def test_addresses_decline_to_guess(swiggy):
     assert [a["addressTag"] for a in data["addresses"]] == ["Home", "Work", "Friend's place"]
 
 
+async def _place(swiggy, method="Cash"):
+    return await swiggy.call_tool(
+        FOOD, "place_food_order", {"addressId": HOME, "paymentMethod": method}
+    )
+
+
+async def _food_orders(swiggy, active_only=False):
+    args = {"addressId": HOME, "activeOnly": active_only}
+    return ok(await swiggy.call_tool(FOOD, "get_food_orders", args))["orders"]
+
+
 async def test_same_calls_same_answers(swiggy):
     async def run():
         fake.world().reset()
         await _biryani_in_cart(swiggy)
-        return ok(await swiggy.call_tool(FOOD, "place_food_order", {"addressId": HOME}))
+        return ok(await _place(swiggy))
 
     assert await run() == await run()
 
@@ -88,13 +102,12 @@ async def test_same_calls_same_answers(swiggy):
 
 
 async def test_a_cash_food_order_end_to_end(swiggy):
-    found = ok(
-        await swiggy.call_tool(FOOD, "search_restaurants", {"query": "biryani", "addressId": HOME})
-    )
+    query = {"query": "biryani", "addressId": HOME}
+    found = ok(await swiggy.call_tool(FOOD, "search_restaurants", query))
     assert found["restaurants"][0]["id"] == "r_biryani_bros"
 
     await _biryani_in_cart(swiggy)
-    cart = ok(await swiggy.call_tool(FOOD, "get_food_cart", {}))
+    cart = ok(await swiggy.call_tool(FOOD, "get_food_cart", {"addressId": HOME}))
     assert cart["pricing"] == {
         "item_total": 640,
         "delivery_charge": 0,
@@ -103,12 +116,21 @@ async def test_a_cash_food_order_end_to_end(swiggy):
         "to_pay": 672,
     }
 
-    placed = ok(await swiggy.call_tool(FOOD, "place_food_order", {"addressId": HOME}))
+    placed = ok(await _place(swiggy))
     assert placed["status"] == "CONFIRMED" and placed["totalAmount"] == 672
 
-    orders = ok(await swiggy.call_tool(FOOD, "get_food_orders", {}))["orders"]
-    assert [o["orderId"] for o in orders] == [placed["orderId"]]
-    assert ok(await swiggy.call_tool(FOOD, "get_food_cart", {}))["item_count"] == 0
+    assert [o["orderId"] for o in await _food_orders(swiggy)] == [placed["orderId"]]
+    assert ok(await swiggy.call_tool(FOOD, "get_food_cart", {"addressId": HOME}))["item_count"] == 0
+
+    tracked = ok(await swiggy.call_tool(FOOD, "track_food_order", {}))["orders"]
+    assert [t["orderId"] for t in tracked] == [placed["orderId"]], "no id: every active order"
+
+
+async def test_no_payment_method_is_rejected_not_defaulted(swiggy):
+    await _biryani_in_cart(swiggy)
+    message = error(await swiggy.call_tool(FOOD, "place_food_order", {"addressId": HOME}))
+    assert "paymentMethod is required" in message
+    assert await _food_orders(swiggy) == []
 
 
 async def test_a_closed_restaurant_takes_no_cart(swiggy):
@@ -116,63 +138,80 @@ async def test_a_closed_restaurant_takes_no_cart(swiggy):
         await swiggy.call_tool(
             FOOD,
             "update_food_cart",
-            {"restaurantId": "r_midnight_momos", "cartItems": [{"menu_item_id": "m_veg_momos"}]},
+            {
+                "restaurantId": "r_midnight_momos",
+                "addressId": HOME,
+                "cartItems": [{"menu_item_id": "m_veg_momos", "quantity": 1}],
+            },
         )
     )
     assert "not accepting orders" in message
 
 
-async def test_upi_pending_is_not_an_order(swiggy):
-    fake.world().upi = "pending"
+async def _upi_order(swiggy):
     await _biryani_in_cart(swiggy)
-    placed = ok(
-        await swiggy.call_tool(
-            FOOD, "place_food_order", {"addressId": HOME, "paymentMethod": "UPI"}
-        )
-    )
+    placed = ok(await _place(swiggy, "UPI"))
     assert placed["status"] == "PENDING_PAYMENT"
-    order_id = placed["orderId"]
+    return placed
 
-    status = ok(await swiggy.call_tool(FOOD, "check_payment_status", {"orderId": order_id}))
-    assert status["paymentStatus"] == "PENDING"
-    assert "not succeeded" in error(
-        await swiggy.call_tool(FOOD, "confirm_order", {"orderId": order_id})
-    )
 
-    fake.world().upi = "succeeds"
-    ok(await swiggy.call_tool(FOOD, "check_payment_status", {"orderId": order_id}))
-    confirmed = ok(await swiggy.call_tool(FOOD, "confirm_order", {"orderId": order_id}))
-    assert confirmed["status"] == "CONFIRMED"
+async def test_upi_success_is_settled_by_the_status_check(swiggy):
+    placed = await _upi_order(swiggy)
+    status = ok(await swiggy.call_tool(FOOD, "check_payment_status", {"paasId": placed["paasId"]}))
+    assert status["paymentStatus"] == "SUCCESS" and status["settled"] is True
+    assert status["orderStatus"] == "PLACED"
+    again = {"orderId": placed["orderId"], "addressId": HOME}
+    assert ok(await swiggy.call_tool(FOOD, "confirm_order", again))["status"] == "PLACED"
+
+
+async def test_upi_pending_is_not_an_order_and_times_out(swiggy):
+    fake.world().upi = "pending"
+    placed = await _upi_order(swiggy)
+    paas = {"paasId": placed["paasId"]}
+    status = ok(await swiggy.call_tool(FOOD, "check_payment_status", paas))
+    assert status["paymentStatus"] == "PENDING" and status["settled"] is False
+
+    # confirm_order while still pending is the end of the wait: the order fails.
+    confirm = {"orderId": placed["orderId"], "addressId": HOME}
+    assert "timed out" in error(await swiggy.call_tool(FOOD, "confirm_order", confirm))
+    assert (await _food_orders(swiggy))[0]["status"] == "PAYMENT_FAILED"
+    assert await _food_orders(swiggy, active_only=True) == []
 
 
 async def test_upi_can_fail(swiggy):
     fake.world().upi = "fails"
-    await _biryani_in_cart(swiggy)
-    order_id = ok(
-        await swiggy.call_tool(
-            FOOD, "place_food_order", {"addressId": HOME, "paymentMethod": "UPI"}
-        )
-    )["orderId"]
-    status = ok(await swiggy.call_tool(FOOD, "check_payment_status", {"orderId": order_id}))
+    placed = await _upi_order(swiggy)
+    paas = {"paasId": placed["paasId"]}
+    status = ok(await swiggy.call_tool(FOOD, "check_payment_status", paas))
     assert status["paymentStatus"] == "FAILED"
+    confirm = {"orderId": placed["orderId"], "addressId": HOME}
+    assert "fresh payment" in error(await swiggy.call_tool(FOOD, "confirm_order", confirm))
+
+
+async def test_food_confirm_needs_the_address(swiggy):
+    placed = await _upi_order(swiggy)
+    confirm = {"orderId": placed["orderId"]}
+    assert "addressId is required" in error(await swiggy.call_tool(FOOD, "confirm_order", confirm))
 
 
 async def test_out_of_stock_food(swiggy):
     fake.world().out_of_stock("m_chicken_biryani")
-    menu = ok(
-        await swiggy.call_tool(FOOD, "search_menu", {"query": "chicken dum", "addressId": HOME})
-    )
+    query = {"query": "chicken dum", "addressId": HOME}
+    menu = ok(await swiggy.call_tool(FOOD, "search_menu", query))
     assert menu["items"][0]["inStock"] is False
     with pytest.raises(AssertionError):
         await _biryani_in_cart(swiggy)
 
 
-async def test_big_orders_are_sent_to_the_app(swiggy):
-    fake.world().order_limit_inr = 500
-    await _biryani_in_cart(swiggy)
-    message = error(await swiggy.call_tool(FOOD, "place_food_order", {"addressId": HOME}))
-    assert "Swiggy app" in message
-    assert ok(await swiggy.call_tool(FOOD, "get_food_cart", {}))["item_count"] == 2, "cart kept"
+async def test_swiggy_can_refuse_an_order(swiggy):
+    """There's no cart-value limit; Swiggy refuses what the account can't do."""
+    fake.world().refuse_orders("Ordering is not permitted for this account right now.")
+    await _biryani_in_cart(swiggy, quantity=5)
+    assert "not permitted" in error(await _place(swiggy))
+    cart = ok(await swiggy.call_tool(FOOD, "get_food_cart", {"addressId": HOME}))
+    assert cart["item_count"] == 5, "cart kept"
+    fake.world().refuse_orders(None)
+    assert ok(await _place(swiggy))["status"] == "CONFIRMED"
 
 
 # --- instamart ---------------------------------------------------------------
@@ -204,18 +243,30 @@ async def test_groceries_end_to_end_and_a_duplicate_is_caught(swiggy):
     cart = await _milk_and_eggs(swiggy)
     assert cart["billBreakdown"]["toPay"]["value"] == 56 * 2 + 92 + 0 + 5
 
-    first = ok(await swiggy.call_tool(IM, "checkout", {"addressId": HOME}))
+    first = ok(await swiggy.call_tool(IM, "checkout", CASH))
     assert first["status"] == "CONFIRMED"
 
     await _milk_and_eggs(swiggy)
-    message = error(await swiggy.call_tool(IM, "checkout", {"addressId": HOME}))
+    message = error(await swiggy.call_tool(IM, "checkout", CASH))
     assert "duplicate" in message and first["orderId"] in message
 
-    second = ok(
-        await swiggy.call_tool(IM, "checkout", {"addressId": HOME, "confirmDuplicate": True})
-    )
+    second = ok(await swiggy.call_tool(IM, "checkout", {**CASH, "confirmDuplicate": True}))
     assert second["orderId"] != first["orderId"]
     assert ok(await swiggy.call_tool(IM, "get_orders", {}))["count"] == 2
+
+
+async def test_a_grocery_upi_order_settles_on_the_status_check(swiggy):
+    await _milk_and_eggs(swiggy)
+    placed = ok(await swiggy.call_tool(IM, "checkout", {**CASH, "paymentMethod": "UPI"}))
+    assert placed["status"] == "PENDING_PAYMENT"
+    paas = {"paasId": placed["paasId"], "orderId": placed["orderId"]}
+    assert ok(await swiggy.call_tool(IM, "check_payment_status", paas))["orderStatus"] == "PLACED"
+    # Instamart's confirm needs the paasId, Food's the addressId.
+    no_paas = {"orderId": placed["orderId"]}
+    assert "paasId is required" in error(await swiggy.call_tool(IM, "confirm_order", no_paas))
+    assert ok(await swiggy.call_tool(IM, "confirm_order", paas))["status"] == "PLACED"
+    track = {"orderId": placed["orderId"], "lat": 12.93, "lng": 77.62}
+    assert ok(await swiggy.call_tool(IM, "track_order", track))["status"] == "PACKING"
 
 
 async def test_out_of_stock_groceries_are_left_out(swiggy):
@@ -302,33 +353,37 @@ async def test_a_timeout_before_swiggy_means_nothing_happened(swiggy):
     await _biryani_in_cart(swiggy)
     fake.world().fail("place_food_order", "timeout")
     with pytest.raises(fake.FakeTimeout):
-        await swiggy.call_tool(FOOD, "place_food_order", {"addressId": HOME})
-    assert ok(await swiggy.call_tool(FOOD, "get_food_orders", {}))["count"] == 0
+        await _place(swiggy)
+    assert await _food_orders(swiggy) == []
 
 
 async def test_a_timeout_after_success_hides_a_real_order(swiggy):
-    """The case phase 7 exists for: the caller saw a failure, Swiggy saw an order."""
+    """The case phase 7 exists for: the caller saw a failure, Swiggy saw an order.
+
+    Swiggy's own advice for it: never place again after a timeout; look in
+    get_food_orders with activeOnly=true first.
+    """
     await _biryani_in_cart(swiggy)
     fake.world().fail("place_food_order", "timeout_after_success")
     with pytest.raises(fake.FakeTimeout, match="may have gone through"):
-        await swiggy.call_tool(FOOD, "place_food_order", {"addressId": HOME})
-    orders = ok(await swiggy.call_tool(FOOD, "get_food_orders", {}))["orders"]
-    assert len(orders) == 1 and orders[0]["status"] == "CONFIRMED"
+        await _place(swiggy)
+    active = await _food_orders(swiggy, active_only=True)
+    assert len(active) == 1 and active[0]["status"] == "CONFIRMED"
 
 
 async def test_a_server_error_changes_nothing_and_can_repeat(swiggy):
     await _milk_and_eggs(swiggy)
     fake.world().fail("checkout", "server_error", times=2)
-    assert "503" in error(await swiggy.call_tool(IM, "checkout", {"addressId": HOME}))
-    assert "503" in error(await swiggy.call_tool(IM, "checkout", {"addressId": HOME}))
-    assert ok(await swiggy.call_tool(IM, "checkout", {"addressId": HOME}))["status"] == "CONFIRMED"
+    assert "503" in error(await swiggy.call_tool(IM, "checkout", CASH))
+    assert "503" in error(await swiggy.call_tool(IM, "checkout", CASH))
+    assert ok(await swiggy.call_tool(IM, "checkout", CASH))["status"] == "CONFIRMED"
     assert ok(await swiggy.call_tool(IM, "get_orders", {}))["count"] == 1
 
 
 async def test_an_expired_token_asks_for_a_human(swiggy):
     fake.world().fail("get_food_orders", "token_expired")
     with pytest.raises(tokens.NeedsAuthorization):
-        await swiggy.call_tool(FOOD, "get_food_orders", {})
+        await swiggy.call_tool(FOOD, "get_food_orders", {"addressId": HOME})
 
 
 def test_unknown_failure_kinds_are_refused():
@@ -350,6 +405,8 @@ async def test_the_switches_work_over_http(client):
         "remaining": 2,
     }
     assert (await client.post("/fake-swiggy/upi", json={"mode": "sideways"})).status_code == 400
+    refused = await client.post("/fake-swiggy/refuse", json={"reason": "Not today."})
+    assert refused.json()["order_refusal"] == "Not today."
     await client.post("/fake-swiggy/reset")
     assert (await client.get("/fake-swiggy/state")).json()["failures"] == {}
 

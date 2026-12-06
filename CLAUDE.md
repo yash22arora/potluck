@@ -195,19 +195,35 @@ Other details: PKCE is S256 over a 32-byte verifier; scopes are `mcp:tools`,
 120 seconds, so it is exchanged inside the callback handler; access to the three
 surfaces is granted per *user*, not per application.
 
-Ordering facts (from the `place_food_order` reference, checked Dec 2026):
+Ordering facts (from the live tool descriptions, `make probe c="snapshot"`,
+Dec 6, 2026 — these replaced some earlier readings of the web docs):
 
-- **Payment methods:** UPI, cash on delivery, Swiggy Money (`SwiggyPay`). For
-  UPI, call `get_payment_options` first; `PENDING_PAYMENT` means *not placed*
-  until `confirm_order` succeeds.
+- **A payment method is required.** `place_food_order` and `checkout` reject a
+  call without one rather than default it. `paymentMethod="Cash"` for cash on
+  delivery, or `"UPI"` plus the `intentApp` id from `get_payment_options`.
+- **UPI:** the order comes back `PENDING_PAYMENT` with a `paasId` and is *not
+  placed*. `check_payment_status(paasId)` settles a final status itself
+  (SUCCESS → `PLACED`, FAILED → failed). `confirm_order` is only a fallback,
+  and called while payment is still pending it means "the wait ran out": the
+  order is failed. Food's `confirm_order` needs the `addressId`; Instamart's
+  and Dineout's need the `paasId`.
+- **No cart-value limit.** Swiggy says not to gate on the total. An order the
+  account isn't allowed to place fails in `place_food_order` with a reason,
+  which we relay. (An earlier reading of the docs said large orders go to the
+  app; the live descriptions say otherwise.)
+- **After a timeout, never place again.** Swiggy's own instruction: call
+  `get_food_orders` with `activeOnly=true`; if the order is there, it's placed;
+  if it isn't, that doesn't prove it failed, so ask before trying again. This
+  is the shape of phase 7.
+- **Food tools need a location:** an `addressId`, or `latitude` + `longitude`,
+  on search, menu and cart calls; `get_food_cart` and `get_food_orders` need
+  the `addressId`. `get_food_orders` covers all addresses regardless.
 - **Confirmation steps Swiggy expects:** show the cart and costs, the payment
   method and the delivery address, ask, and wait for a clear yes. This is the
   same as non-negotiable 1.
 - **No cancel tool.** Cancellation is via Swiggy customer care. A duplicate
   order cannot be undone, which is why the ledger and the `amendment` label
   matter so much.
-- **Larger orders:** Swiggy's guidance is to send the user to the Swiggy app. A
-  big group cart is prepared, then handed off, not placed.
 
 ### MCP Python SDK 2.x
 
@@ -248,7 +264,7 @@ of the network. The agent can't tell: same client, same tool names, same
 and `tests/conftest.py` fails any test that opens a non-local connection.
 
 - **Two kinds of failure, in two places.** Swiggy saying no (out of stock,
-  closed, order over the limit, slot taken, likely duplicate) is a handler
+  closed, order refused for the account, slot taken, likely duplicate) is a handler
   returning an error envelope. The connection going wrong (`timeout`,
   `timeout_after_success`, `server_error`, `token_expired`) is injected by
   `FakeSession` on the client side of the wire, which is where it happens for
@@ -260,7 +276,8 @@ and `tests/conftest.py` fails any test that opens a non-local connection.
   writes `potluck/swiggy/fake/snapshot/<surface>.json` from the live servers
   (list-only, nothing called). The fake then advertises Swiggy's own schemas,
   and `test_the_fake_matches_real_swiggy` fails if a faked tool is missing or
-  its parameters differ. Known guess: `update_food_cart`'s `cartItems` fields.
+  its required parameters differ. The snapshot is committed; re-run it when
+  Swiggy changes something, and the test will point at what moved.
 - **The SDK wraps errors raised mid-call in an ExceptionGroup** (sessions run in
   a task group). `SwiggyClient._session` unwraps a lone error, for the fake and
   real Swiggy alike, so callers catch `TimeoutError` or `NeedsAuthorization`

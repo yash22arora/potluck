@@ -6,9 +6,11 @@ leave something out — the fields inside a food cart item, for one — the choi
 here is a guess, marked as such, until `make probe c="snapshot"` records the
 real schemas and the contract test says whether the guess was right.
 
+Checked against the live schemas (`make probe c="snapshot"`) on Dec 6, 2026.
+
 Not faked yet (add when a phase needs them): food coupons, address
-create/delete, report_error, Instamart coupons and "your go-to items",
-Dineout paid-deal carts and cancellation.
+create/delete, report_error, get_food_delivery_status, Instamart clear_cart,
+gift packs and "your go-to items", Dineout paid-deal carts and payments.
 
 Each handler takes the world and the arguments and returns the `data` part of
 Swiggy's `{success, data, message}` envelope, or raises `ToolError`.
@@ -53,6 +55,46 @@ _LOCATION = {"addressId": _STR, "latitude": _NUM, "longitude": _NUM}
 
 def _schema(properties: dict, required: tuple[str, ...] = ()) -> dict:
     return {"type": "object", "properties": properties, "required": list(required)}
+
+
+def _located(properties: dict, required: tuple[str, ...] = ()) -> dict:
+    """Food's rule, from the real schemas: an addressId, or latitude and longitude."""
+    return {
+        **_schema({**_LOCATION, **properties}, required),
+        "anyOf": [{"required": ["addressId"]}, {"required": ["latitude", "longitude"]}],
+    }
+
+
+_PAGE = {"page": _NUM, "pageSize": _NUM}
+_CART_ITEM = {
+    "type": "object",
+    "properties": {
+        "menu_item_id": _STR,
+        "quantity": _NUM,
+        "variants": {"type": "array", "items": {"type": "object"}},
+        "variantsV2": {"type": "array", "items": {"type": "object"}},
+        "addons": {"type": "array", "items": {"type": "object"}},
+    },
+    "required": ["menu_item_id", "quantity"],
+}
+_PAYMENT_STATUS = {
+    "paasId": _STR,
+    "orderId": _STR,
+    "addressId": _STR,
+    "cartId": _STR,
+    "lat": _NUM,
+    "lng": _NUM,
+    "finalize": _BOOL,
+}
+_CONFIRM = {
+    "orderId": _STR,
+    "transactionId": _STR,
+    "paasId": _STR,
+    "addressId": _STR,
+    "cartId": _STR,
+    "lat": _NUM,
+    "lng": _NUM,
+}
 
 
 def _need_location(args: dict) -> None:
@@ -294,16 +336,62 @@ def get_payment_options(world: World, args: dict) -> tuple[dict, str]:
     ]
     return (
         {
-            "allMethods": [
-                {"id": "UPI", "displayName": "UPI", "enabled": True},
-                {"id": "Cash", "displayName": "Cash on delivery", "enabled": True},
-                {"id": "SwiggyPay", "displayName": "Swiggy Money", "enabled": True},
-            ],
-            "upiMethods": upi,
-            "paymentAmount": (world.food_cart or {}).get("pricing", {}).get("to_pay"),
+            "platforms": {
+                "mobile": {"methods": upi},
+                "desktop": {"methods": [{"id": "PayWithQR", "displayName": "Scan QR"}]},
+            },
+            "cod": {"id": "Cash", "displayName": "Cash on delivery", "enabled": True},
+            "allMethods": [*upi, {"id": "Cash", "displayName": "Cash on delivery"}],
+            "addressId": args.get("addressId"),
         },
         "Ask the user how they want to pay.",
     )
+
+
+PAYMENT_METHODS = ("UPI", "Cash")
+
+
+def _check_order_allowed(world: World, args: dict) -> str:
+    """What place_food_order and checkout both do before anything else.
+
+    Real Swiggy has no cart-value limit; it refuses an order that isn't
+    permitted for the account, with a reason. And for UPI-eligible users (which
+    the fake assumes) a missing payment method is rejected, never defaulted.
+    """
+    method = args.get("paymentMethod")
+    if not method:
+        raise ToolError(
+            "paymentMethod is required. Call get_payment_options and ask the user "
+            'how they want to pay; pass "UPI" (with intentApp) or "Cash".'
+        )
+    if method not in PAYMENT_METHODS:
+        raise ToolError(f"Unsupported payment method {method!r}.")
+    if world.order_refusal:
+        raise ToolError(world.order_refusal)
+    return method
+
+
+def _upi_pending(order: dict, args: dict) -> dict:
+    order.update(
+        status="PENDING_PAYMENT",
+        normalizedStatus="pending",
+        paasId=f"paas_{order['orderId']}",
+        paymentStatus="PENDING",
+    )
+    return {
+        "paasId": order["paasId"],
+        "transactionId": f"txn_{order['orderId']}",
+        "upiIntentUrl": f"upi://pay?tr={order['orderId']}",
+        "isQrFlow": bool(args.get("generateUPIQR")),
+        "pollingIntervalInMs": 3000,
+        "maxTimeToPollForInMs": 300000,
+    }
+
+
+PENDING_MESSAGE = (
+    "Payment pending. The order is NOT placed until payment succeeds; "
+    "check_payment_status confirms it once it does."
+)
 
 
 def place_food_order(world: World, args: dict) -> tuple[dict, str]:
@@ -311,22 +399,17 @@ def place_food_order(world: World, args: dict) -> tuple[dict, str]:
     if not cart or not cart["items"]:
         raise ToolError("Your cart is empty. Add items with update_food_cart first.")
     address = _address(args.get("addressId", ""))
-    total = cart["pricing"]["to_pay"]
-    if total > world.order_limit_inr:
-        raise ToolError(
-            f"Orders above ₹{world.order_limit_inr} can't be placed here. "
-            "Please use the Swiggy app to place this order; your cart has been saved."
-        )
-    method = args.get("paymentMethod") or "Cash"
+    method = _check_order_allowed(world, args)
     order = {
         "orderId": world.next_id("FO"),
+        "cartId": f"cart_{world.next_id('C')}",
         "restaurantName": cart["restaurant"]["name"],
         "restaurantAddress": cart["restaurant"]["area"],
         "items": [
             {"name": i["name"], "quantity": i["quantity"], "total": i["total"]}
             for i in cart["items"]
         ],
-        "totalAmount": total,
+        "totalAmount": cart["pricing"]["to_pay"],
         "estimatedDelivery": "35-40 mins",
         "deliveryAddress": address["annotation"],
         "addressId": address["id"],
@@ -338,43 +421,103 @@ def place_food_order(world: World, args: dict) -> tuple[dict, str]:
     world.food_cart = None
 
     if method == "UPI":
-        order.update(status="PENDING_PAYMENT", normalizedStatus="pending", payment_checks=0)
-        return (
-            {
-                **{
-                    k: order[k]
-                    for k in ("orderId", "status", "normalizedStatus", "paymentMethod", "addressId")
-                },
-                "transactionId": f"txn_{order['orderId']}",
-                "paasId": f"paas_{order['orderId']}",
-                "upiIntentUrl": f"upi://pay?tr={order['orderId']}",
-                "bridgeUrl": f"https://fake.swiggy/pay/{order['orderId']}",
-                "isQrFlow": bool(args.get("generateUPIQR")),
-                "pollingIntervalInMs": 3000,
-                "maxTimeToPollForInMs": 300000,
-            },
-            "Payment pending. The order is NOT placed until payment succeeds "
-            "and confirm_order runs.",
-        )
+        payment = _upi_pending(order, args)
+        keys = ("orderId", "cartId", "status", "normalizedStatus", "paymentMethod", "addressId")
+        return {**{k: order[k] for k in keys}, **payment}, PENDING_MESSAGE
 
     order.update(status="CONFIRMED", normalizedStatus="success")
-    return (
-        {
-            k: order[k]
-            for k in (
-                "orderId",
-                "status",
-                "normalizedStatus",
-                "items",
-                "restaurantName",
-                "restaurantAddress",
-                "totalAmount",
-                "estimatedDelivery",
-                "deliveryAddress",
-            )
-        },
-        f"Order {order['orderId']} placed with {order['restaurantName']}.",
+    keys = (
+        "orderId",
+        "status",
+        "normalizedStatus",
+        "items",
+        "restaurantName",
+        "restaurantAddress",
+        "totalAmount",
+        "estimatedDelivery",
+        "deliveryAddress",
     )
+    return (
+        {k: order[k] for k in keys},
+        f"Swiggy order placed successfully with {order['restaurantName']}. Pay on the "
+        "Swiggy app any time before it arrives, or on delivery.",
+    )
+
+
+# --- UPI, shared by Food and Instamart ------------------------------------
+#
+# Real Swiggy: check_payment_status (by paasId) settles a final status itself:
+# SUCCESS places the order, FAILED fails it, PENDING changes nothing.
+# confirm_order is the fallback, and fired while still pending it means the
+# wait ran out: the order is failed. Status after a UPI order lands is PLACED.
+
+SETTLED = ("PLACED", "PAYMENT_FAILED")
+
+
+def _payment_now(world: World) -> str:
+    return {"succeeds": "SUCCESS", "pending": "PENDING", "fails": "FAILED"}[world.upi]
+
+
+def _settle(order: dict, status: str) -> None:
+    order["paymentStatus"] = status
+    if status == "SUCCESS":
+        order.update(status="PLACED", normalizedStatus="success")
+    elif status == "FAILED":
+        order.update(status="PAYMENT_FAILED", normalizedStatus="failed")
+
+
+def _payment_tools(orders: Callable[[World], list[dict]], needs: str):
+    def find(world: World, field_name: str, value: str) -> dict:
+        for order in orders(world):
+            if order.get(field_name) == value:
+                return order
+        raise ToolError(f"No order with {field_name} {value}.")
+
+    def check_payment_status(world: World, args: dict) -> tuple[dict, str]:
+        order = find(world, "paasId", args["paasId"])
+        if order["status"] in SETTLED or order["status"] == "CONFIRMED":
+            data = {"orderId": order["orderId"], "paymentStatus": order["paymentStatus"]}
+            return {**data, "settled": False, "alreadySettled": True}, "Already settled."
+        status = _payment_now(world)
+        _settle(order, status)
+        data = {
+            "orderId": order["orderId"],
+            "paymentStatus": status,
+            "orderStatus": order["status"],
+            "settled": status != "PENDING",
+        }
+        message = {
+            "SUCCESS": "Payment succeeded and the order is confirmed. Do not call confirm_order.",
+            "PENDING": "Payment is still processing. It will update automatically.",
+            "FAILED": "Payment failed. Do not call confirm_order; offer to pay again.",
+        }[status]
+        return data, message
+
+    def confirm_order(world: World, args: dict) -> tuple[dict, str]:
+        if not args.get(needs):
+            raise ToolError(f"{needs} is required to confirm this order.")
+        order = find(world, "orderId", args["orderId"])
+        if order["status"] == "PLACED":
+            return {"orderId": order["orderId"], "status": "PLACED"}, "Already confirmed."
+        if order["status"] == "PAYMENT_FAILED":
+            raise ToolError("Payment failed for this order; start a fresh payment.")
+        status = _payment_now(world)
+        if status == "PENDING":
+            # Fired at the end of the wait: the backend gives up on it.
+            order.update(status="PAYMENT_FAILED", normalizedStatus="failed")
+            order["paymentStatus"] = "TIMED_OUT"
+            raise ToolError("Payment timed out - retry?")
+        _settle(order, status)
+        if status == "FAILED":
+            raise ToolError("Payment failed for this order; start a fresh payment.")
+        data = {"orderId": order["orderId"], "status": "PLACED"}
+        return data, f"Order {order['orderId']} placed."
+
+    return check_payment_status, confirm_order
+
+
+food_check_payment, food_confirm = _payment_tools(lambda w: w.food_orders, "addressId")
+instamart_check_payment, instamart_confirm = _payment_tools(lambda w: w.instamart_orders, "paasId")
 
 
 def _food_order(world: World, order_id: str) -> dict:
@@ -384,57 +527,47 @@ def _food_order(world: World, order_id: str) -> dict:
     raise ToolError(f"Order {order_id} was not found.")
 
 
-def check_payment_status(world: World, args: dict) -> tuple[dict, str]:
-    order = _food_order(world, args.get("orderId", ""))
-    if order["status"] != "PENDING_PAYMENT":
-        return {"orderId": order["orderId"], "paymentStatus": "SUCCESS"}, "Payment complete."
-    order["payment_checks"] = order.get("payment_checks", 0) + 1
-    status = {"succeeds": "SUCCESS", "pending": "PENDING", "fails": "FAILED"}[world.upi]
-    if status == "FAILED":
-        order.update(status="PAYMENT_FAILED", normalizedStatus="failed")
-    order["paymentStatus"] = status
-    return {"orderId": order["orderId"], "paymentStatus": status}, f"Payment {status.lower()}."
+def _food_stage(world: World, order: dict) -> str:
+    if order["status"] not in ("CONFIRMED", "PLACED"):
+        return order["status"]
+    minutes = (world.now() - datetime.fromisoformat(order["placedAt"])).total_seconds() / 60
+    return "PREPARING" if minutes < 15 else "OUT_FOR_DELIVERY" if minutes < 35 else "DELIVERED"
 
 
-def confirm_order(world: World, args: dict) -> tuple[dict, str]:
-    order = _food_order(world, args.get("orderId", ""))
-    if order["status"] == "CONFIRMED":
-        return {"orderId": order["orderId"], "status": "CONFIRMED"}, "Already confirmed."
-    if order.get("paymentStatus") != "SUCCESS":
-        raise ToolError("Payment has not succeeded yet. Check payment status before confirming.")
-    order.update(status="CONFIRMED", normalizedStatus="success")
-    return (
-        {"orderId": order["orderId"], "status": "CONFIRMED", "totalAmount": order["totalAmount"]},
-        f"Order {order['orderId']} confirmed.",
-    )
+def _food_active(world: World, order: dict) -> bool:
+    return _food_stage(world, order) not in ("DELIVERED", "PAYMENT_FAILED")
 
 
 def get_food_orders(world: World, args: dict) -> tuple[dict, str]:
-    orders = [
-        {
-            k: o.get(k)
-            for k in ("orderId", "status", "restaurantName", "totalAmount", "placedAt", "items")
-        }
+    count = min(int(args.get("orderCount") or 5), 15)
+    found = [
+        o
         for o in reversed(world.food_orders)
-    ]
+        if not args.get("activeOnly") or _food_active(world, o)
+    ][:count]
+    keys = ("orderId", "status", "restaurantName", "totalAmount", "placedAt", "items")
+    orders = [{k: o.get(k) for k in keys} for o in found]
     return {"orders": orders, "count": len(orders)}, f"{len(orders)} recent orders."
 
 
 def get_food_order_details(world: World, args: dict) -> tuple[dict, str]:
-    order = _food_order(world, args.get("orderId", ""))
-    return {k: v for k, v in order.items() if k != "payment_checks"}, "Order details."
+    return dict(_food_order(world, args["orderId"])), "Order details."
 
 
 def track_food_order(world: World, args: dict) -> tuple[dict, str]:
-    order = _food_order(world, args.get("orderId", ""))
-    if order["status"] != "CONFIRMED":
-        return {"orderId": order["orderId"], "status": order["status"]}, "Not confirmed yet."
-    minutes = (world.now() - datetime.fromisoformat(order["placedAt"])).total_seconds() / 60
-    stage = "PREPARING" if minutes < 15 else "OUT_FOR_DELIVERY" if minutes < 35 else "DELIVERED"
-    return {
-        "orderId": order["orderId"],
-        "status": stage,
-    }, f"Order is {stage.replace('_', ' ').lower()}."
+    if args.get("orderId"):
+        orders = [_food_order(world, args["orderId"])]
+    else:
+        orders = [o for o in world.food_orders if _food_active(world, o)]
+    tracked = [
+        {
+            "orderId": o["orderId"],
+            "status": _food_stage(world, o),
+            "trackUrl": f"https://www.swiggy.com/track-order/{o['orderId']}",
+        }
+        for o in orders
+    ]
+    return {"orders": tracked}, f"{len(tracked)} order(s) tracked."
 
 
 # --- instamart ---------------------------------------------------------------
@@ -590,12 +723,7 @@ def checkout(world: World, args: dict) -> tuple[dict, str]:
     view = _instamart_cart_view(world)
     if view["cartAbsent"]:
         raise ToolError("Your cart is empty.")
-    total = view["cartTotalAmount"]
-    if total > world.order_limit_inr:
-        raise ToolError(
-            "Checkout is not allowed for this cart value here. Please use the Swiggy "
-            "Instamart app; your cart is saved and will sync."
-        )
+    method = _check_order_allowed(world, args)
     signature = sorted((i["spinId"], i["quantity"]) for i in view["items"])
     recent = world.now() - timedelta(minutes=15)
     for order in reversed(world.instamart_orders):
@@ -605,12 +733,11 @@ def checkout(world: World, args: dict) -> tuple[dict, str]:
                 f"This looks like a duplicate of order {order['orderId']} placed a few minutes "
                 "ago. If the user really wants a second order, retry with confirmDuplicate=true."
             )
-    method = args.get("paymentMethod") or "Cash"
     order = {
         "orderId": world.next_id("IM"),
         "status": "CONFIRMED",
         "paymentMethod": method,
-        "cartTotal": total,
+        "cartTotal": view["cartTotalAmount"],
         "addressId": address["id"],
         "deliveryAddress": address["area"],
         "deliveryLabel": address["annotation"],
@@ -618,31 +745,21 @@ def checkout(world: World, args: dict) -> tuple[dict, str]:
         "signature": signature,
         "items": [{"itemName": i["itemName"], "quantity": i["quantity"]} for i in view["items"]],
     }
-    if method == "UPI":
-        order["status"] = "PENDING_PAYMENT"
     world.instamart_orders.append(order)
     world.instamart_cart = []
-    data = {
-        k: order[k]
-        for k in (
-            "orderId",
-            "status",
-            "paymentMethod",
-            "cartTotal",
-            "addressId",
-            "deliveryAddress",
-            "deliveryLabel",
-        )
-    }
+    keys = (
+        "orderId",
+        "status",
+        "paymentMethod",
+        "cartTotal",
+        "addressId",
+        "deliveryAddress",
+        "deliveryLabel",
+    )
     if method == "UPI":
-        data.update(
-            transactionId=f"txn_{order['orderId']}",
-            upiIntentUrl=f"upi://pay?tr={order['orderId']}",
-            pollingIntervalInMs=3000,
-            maxTimeToPollForInMs=300000,
-            isQrFlow=False,
-        )
-        return data, "Payment pending; the order is not placed until it succeeds."
+        payment = _upi_pending(order, args)
+        return {**{k: order[k] for k in keys}, **payment}, PENDING_MESSAGE
+    data = {k: order[k] for k in keys}
     return data, f"Order {order['orderId']} placed. Arriving in about 12 minutes."
 
 
@@ -653,27 +770,29 @@ def _instamart_order(world: World, order_id: str) -> dict:
     raise ToolError(f"Order {order_id} was not found.")
 
 
+def _instamart_stage(world: World, order: dict) -> str:
+    if order["status"] not in ("CONFIRMED", "PLACED"):
+        return order["status"]
+    minutes = (world.now() - datetime.fromisoformat(order["placedAt"])).total_seconds() / 60
+    return "PACKING" if minutes < 5 else "OUT_FOR_DELIVERY" if minutes < 12 else "DELIVERED"
+
+
 def get_orders(world: World, args: dict) -> tuple[dict, str]:
-    orders = [
-        {k: o[k] for k in ("orderId", "status", "cartTotal", "placedAt", "items")}
+    active = args.get("activeOnly")
+    found = [
+        o
         for o in reversed(world.instamart_orders)
-    ]
+        if not active or _instamart_stage(world, o) not in ("DELIVERED", "PAYMENT_FAILED")
+    ][: int(args.get("count") or 10)]
+    keys = ("orderId", "status", "cartTotal", "placedAt", "items")
+    orders = [{k: o[k] for k in keys} for o in found]
     return {"orders": orders, "count": len(orders)}, f"{len(orders)} recent orders."
 
 
-def get_order_details(world: World, args: dict) -> tuple[dict, str]:
-    order = _instamart_order(world, args.get("orderId", ""))
-    return {k: v for k, v in order.items() if k != "signature"}, "Order details."
-
-
 def track_order(world: World, args: dict) -> tuple[dict, str]:
-    order = _instamart_order(world, args.get("orderId", ""))
-    minutes = (world.now() - datetime.fromisoformat(order["placedAt"])).total_seconds() / 60
-    stage = "PACKING" if minutes < 5 else "OUT_FOR_DELIVERY" if minutes < 12 else "DELIVERED"
-    return {
-        "orderId": order["orderId"],
-        "status": stage,
-    }, f"Order is {stage.replace('_', ' ').lower()}."
+    order = _instamart_order(world, args["orderId"])
+    stage = _instamart_stage(world, order)
+    return {"orderId": order["orderId"], "status": stage}, f"Order is {stage.lower()}."
 
 
 # --- dineout -----------------------------------------------------------------
@@ -817,8 +936,22 @@ def get_booking_status(world: World, args: dict) -> tuple[dict, str]:
 ADDRESSES_TOOL = Tool(
     "get_addresses",
     "Get the user's saved delivery addresses. Ask the user which one to use.",
-    _schema({}),
+    _schema(
+        {
+            "explicitAddressId": _STR,
+            "selectedAddressId": _STR,
+            "latitude": _NUM,
+            "longitude": _NUM,
+            **_PAGE,
+        }
+    ),
     get_addresses,
+)
+PAYMENT_OPTIONS_TOOL = Tool(
+    "get_payment_options",
+    "Live payment methods for the current cart.",
+    _schema({"cartAmount": _NUM, "addressId": _STR}),
+    get_payment_options,
 )
 
 FOOD: list[Tool] = [
@@ -826,15 +959,14 @@ FOOD: list[Tool] = [
     Tool(
         "search_restaurants",
         "Search restaurants for delivery by name, cuisine or dish.",
-        _schema({**_LOCATION, "query": _STR, "offset": _NUM}, ("query",)),
+        _located({"query": _STR, "offset": _NUM}, ("query",)),
         search_restaurants,
     ),
     Tool(
         "search_menu",
         "Search dishes across restaurants, or within one.",
-        _schema(
+        _located(
             {
-                **_LOCATION,
                 "query": _STR,
                 "restaurantIdOfAddedItem": _STR,
                 "vegFilter": {"type": "number", "enum": [0, 1]},
@@ -847,32 +979,31 @@ FOOD: list[Tool] = [
     Tool(
         "get_restaurant_menu",
         "Get a restaurant's full menu.",
-        _schema({**_LOCATION, "restaurantId": _STR}, ("restaurantId",)),
+        _located({"restaurantId": _STR, **_PAGE}, ("restaurantId",)),
         get_restaurant_menu,
     ),
     Tool(
         "update_food_cart",
         "Replace the food cart with these items from one restaurant.",
-        _schema(
+        _located(
             {
-                **_LOCATION,
                 "restaurantId": _STR,
                 "restaurantName": _STR,
-                "cartItems": {"type": "array", "items": {"type": "object"}},
+                "cartItems": {"type": "array", "items": _CART_ITEM},
                 "cutleryOptIn": _BOOL,
             },
             ("restaurantId", "cartItems"),
         ),
         update_food_cart,
     ),
-    Tool("get_food_cart", "Get the current food cart and bill.", _schema({}), get_food_cart),
-    Tool("flush_food_cart", "Empty the food cart.", _schema({}), flush_food_cart),
     Tool(
-        "get_payment_options",
-        "Payment methods for the current cart.",
-        _schema({}),
-        get_payment_options,
+        "get_food_cart",
+        "Get the current food cart and bill.",
+        _schema({"addressId": _STR, "restaurantName": _STR}, ("addressId",)),
+        get_food_cart,
     ),
+    Tool("flush_food_cart", "Empty the food cart.", _schema({}), flush_food_cart),
+    PAYMENT_OPTIONS_TOOL,
     Tool(
         "place_food_order",
         "Place the food order. Get explicit user confirmation first.",
@@ -890,17 +1021,22 @@ FOOD: list[Tool] = [
     ),
     Tool(
         "check_payment_status",
-        "Poll a UPI payment.",
-        _schema({"orderId": _STR}, ("orderId",)),
-        check_payment_status,
+        "Check a UPI payment; a final status settles the order.",
+        _schema(_PAYMENT_STATUS, ("paasId",)),
+        food_check_payment,
     ),
     Tool(
         "confirm_order",
-        "Confirm an order after its UPI payment succeeded.",
-        _schema({"orderId": _STR}, ("orderId",)),
-        confirm_order,
+        "Confirm a UPI order when check_payment_status asks you to.",
+        _schema(_CONFIRM, ("orderId",)),
+        food_confirm,
     ),
-    Tool("get_food_orders", "Recent food orders.", _schema({}), get_food_orders),
+    Tool(
+        "get_food_orders",
+        "Food order history across all addresses, newest first.",
+        _schema({"addressId": _STR, "activeOnly": _BOOL, "orderCount": _NUM}, ("addressId",)),
+        get_food_orders,
+    ),
     Tool(
         "get_food_order_details",
         "One food order.",
@@ -909,8 +1045,8 @@ FOOD: list[Tool] = [
     ),
     Tool(
         "track_food_order",
-        "Where a food order is.",
-        _schema({"orderId": _STR}, ("orderId",)),
+        "Where a food order is; every active order if no orderId.",
+        _schema({"orderId": _STR}),
         track_food_order,
     ),
 ]
@@ -938,6 +1074,7 @@ INSTAMART: list[Tool] = [
         update_cart,
     ),
     Tool("get_cart", "The Instamart cart and bill.", _schema({}), get_cart),
+    PAYMENT_OPTIONS_TOOL,
     Tool(
         "checkout",
         "Place and confirm the Instamart order. Get explicit user confirmation first.",
@@ -953,17 +1090,28 @@ INSTAMART: list[Tool] = [
         ),
         checkout,
     ),
-    Tool("get_orders", "Recent Instamart orders.", _schema({}), get_orders),
     Tool(
-        "get_order_details",
-        "One Instamart order.",
-        _schema({"orderId": _STR}, ("orderId",)),
-        get_order_details,
+        "check_payment_status",
+        "Check a UPI payment; a final status settles the order.",
+        _schema(_PAYMENT_STATUS, ("paasId",)),
+        instamart_check_payment,
+    ),
+    Tool(
+        "confirm_order",
+        "Confirm a UPI order when check_payment_status asks you to.",
+        _schema(_CONFIRM, ("orderId",)),
+        instamart_confirm,
+    ),
+    Tool(
+        "get_orders",
+        "Instamart orders from the last 15 days.",
+        _schema({"count": _NUM, "orderType": _STR, "activeOnly": _BOOL, "cursor": _STR}),
+        get_orders,
     ),
     Tool(
         "track_order",
         "Where an Instamart order is.",
-        _schema({"orderId": _STR}, ("orderId",)),
+        _schema({"orderId": _STR, "lat": _NUM, "lng": _NUM}, ("orderId", "lat", "lng")),
         track_order,
     ),
 ]
@@ -990,7 +1138,10 @@ DINEOUT_TOOLS: list[Tool] = [
     Tool(
         "get_restaurant_details",
         "Details of one Dineout restaurant.",
-        _schema({"restaurantId": _STR, "latitude": _NUM, "longitude": _NUM}, ("restaurantId",)),
+        _schema(
+            {"restaurantId": _STR, "latitude": _NUM, "longitude": _NUM},
+            ("restaurantId", "latitude", "longitude"),
+        ),
         get_restaurant_details,
     ),
     Tool(
@@ -1018,6 +1169,7 @@ DINEOUT_TOOLS: list[Tool] = [
                 "cartKey": _STR,
                 "intentApp": _STR,
                 "generateUPIQR": _BOOL,
+                "tidOverride": _STR,
             },
             (
                 "restaurantId",
