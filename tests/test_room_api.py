@@ -102,8 +102,7 @@ async def test_a_retried_post_is_stored_once(client, flat, db):
     assert first.json()["message"]["id"] == second.json()["message"]["id"]
 
     rows = (await client.get("/api/room/messages", headers=_auth(token))).json()["messages"]
-    assert [m["kind"] for m in rows] == ["text", "potluck"], "one message, one echo, no repeats"
-    assert "biryani tonight?" in rows[1]["body"]
+    assert [m["kind"] for m in rows] == ["text"], "one message, stored once"
 
 
 async def test_votes_are_checked(client, flat):

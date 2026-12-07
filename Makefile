@@ -2,7 +2,7 @@
 # is that you stop having to remember which.
 
 .DEFAULT_GOAL := help
-.PHONY: help install env auth probe fake group dev up down logs migrate revision test lint fmt shell
+.PHONY: help install env auth probe fake planner group dev up down logs migrate revision test lint fmt shell
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -21,6 +21,9 @@ probe: ## Talk to Swiggy with no agent: make probe c="search milk"
 
 fake: ## Break the running app's fake Swiggy: make fake c="fail checkout timeout"
 	uv run python -m potluck.scripts.fake $(c)
+
+planner: ## Ask the real planner model once, no room: make planner c="let's order biryani"
+	uv run python -m potluck.scripts.planner $(c)
 
 group: ## Set up the flat: make group c='create "Flat 4B" Yash Rohan'
 	uv run python -m potluck.scripts.group $(c)

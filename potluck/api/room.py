@@ -15,7 +15,8 @@ Everything else takes `Authorization: Bearer <member token>`:
 
     GET  /api/me                      who am I, which room, what may I do
     GET  /api/room/messages?after=    tonight so far
-    POST /api/room/messages           say something or tap a vote (idempotent)
+    POST /api/room/messages           say something, tap a vote, or answer a card
+                                      (idempotent; Potluck replies over the stream)
     POST /api/room/stream-ticket      2-minute ticket for the live stream
     GET  /api/room/stream?ticket=&after=   server-sent events
     POST /api/room/guest-links        flatmates: tonight's guest link
@@ -147,6 +148,7 @@ async def me(member: Member) -> dict:
         "group": {"id": group.id, "name": group.name, "invite_code": _invite_for(person, group)},
         "room_date": clock.room_date().isoformat(),
         "actions": list(ACTIONS),
+        "swiggy": get_settings().swiggy_mode,
         "can": {c.value: can(person.role, c) for c in Capability},
     }
 
@@ -185,11 +187,25 @@ async def new_guest_link(request: Request, member: Member, db: Db) -> dict:
 # --- messages --------------------------------------------------------------
 
 
+class Location(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+    def rounded(self) -> tuple[float, float]:
+        """About 100 m: enough for Swiggy to rank addresses, not a front door."""
+        return (round(self.lat, 3), round(self.lng, 3))
+
+
 class PostMessage(BaseModel):
     client_msg_id: str = Field(min_length=8, max_length=64)
     kind: str
     body: str | None = None
     action: str | None = None
+    payload: dict | None = None
+    # The sender's rough location, if their phone shared it. Never stored:
+    # it's handed to the agent for this one event and goes no further than a
+    # Swiggy get_addresses ranking hint.
+    location: Location | None = None
 
 
 @router.get("/room/messages")
@@ -203,7 +219,7 @@ async def list_messages(member: Member, db: Db, after: int = Query(0, ge=0)) -> 
 async def post_message(body: PostMessage, member: Member, db: Db) -> JSONResponse:
     person, group = member
     message, created = await service.post_message(
-        db, person, body.client_msg_id, body.kind, body.body, body.action
+        db, person, body.client_msg_id, body.kind, body.body, body.action, body.payload
     )
     payload = service.serialize(message, person)
     if not created:
@@ -214,7 +230,8 @@ async def post_message(body: PostMessage, member: Member, db: Db) -> JSONRespons
     room = (group.id, message.room_date)
     broker.publish(room, payload)
 
-    replies = await agent.respond(
+    # The agent answers in its own time, over the stream; the POST is done.
+    agent.submit(
         agent.RoomEvent(
             group_id=group.id,
             room_date=message.room_date,
@@ -224,12 +241,11 @@ async def post_message(body: PostMessage, member: Member, db: Db) -> JSONRespons
             kind=message.kind,
             body=message.body,
             action=message.action,
+            message_id=message.id,
+            payload=message.payload,
+            location=body.location.rounded() if body.location else None,
         )
     )
-    for text in replies:
-        reply = await service.post_potluck(db, group.id, message.room_date, text)
-        broker.publish(room, service.serialize(reply, None))
-
     return JSONResponse(status_code=201, content={"message": payload, "duplicate": False})
 
 

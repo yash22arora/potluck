@@ -8,9 +8,15 @@ one bites:
   * headers are no longer a parameter — you hand it a configured HTTP client,
     and the SDK's HTTP library is `httpx2`, a different package from `httpx`
 
-With DRY_RUN=true (the default) none of that runs: `SwiggyClient` talks to the
-fake servers in potluck/swiggy/fake over an in-memory transport instead, and no
-token is needed. See that package for the switches that make it misbehave.
+Three modes (`Settings.swiggy_mode`):
+
+  fake      DRY_RUN=true (default). None of the above runs: `SwiggyClient`
+            talks to the fake servers in potluck/swiggy/fake over an in-memory
+            transport, and no token is needed.
+  practice  DRY_RUN=true with SWIGGY_DATA=live. Real Swiggy, with the calls that
+            spend money stopped right here and answered locally (see
+            `SPENDS_MONEY`). Everything above the client sees real data.
+  live      DRY_RUN=false. Everything is real, ordering included.
 
 The value this module adds beyond the transport is what happens when the token
 stops working. Swiggy answers 401 (expired or invalid) or 419 (session revoked)
@@ -23,11 +29,13 @@ we ask the server directly what it thinks of the token, rather than guessing
 from an error message.
 """
 
+import itertools
+import json
 from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx2
-from mcp import ClientSession
+from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -107,6 +115,37 @@ async def raw_session(surface: Surface, access_token: str):
                 yield session
 
 
+# Never sent to Swiggy in practice mode, on any surface. Placing, checking
+# out and booking spend money; confirming and checking a payment settle an order.
+SPENDS_MONEY = frozenset(
+    {"place_food_order", "checkout", "book_table", "confirm_order", "check_payment_status"}
+)
+_PLACES = {"place_food_order", "checkout", "book_table"}
+
+
+def _practice_result(name: str, practice_id: int) -> types.CallToolResult:
+    """What a money call returns in practice mode, in Swiggy's own envelope."""
+    if name in _PLACES:
+        body = {
+            "success": True,
+            "data": {"orderId": f"PRACTICE-{practice_id}", "status": "PRACTICE", "practice": True},
+            "message": "Practice mode: nothing was sent to Swiggy, ordered or charged.",
+        }
+    else:
+        body = {
+            "success": False,
+            "error": {"message": "Practice mode: there are no real orders to settle."},
+        }
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(body))],
+        structured_content=body,
+        is_error=not body["success"],
+    )
+
+
+_practice_ids = itertools.count(1)
+
+
 class SwiggyClient:
     """Token-aware wrapper around the three MCP surfaces.
 
@@ -121,8 +160,12 @@ class SwiggyClient:
 
     @property
     def live(self) -> bool:
-        """False under DRY_RUN: every call goes to the fake Swiggy."""
-        return not get_settings().dry_run
+        """True when calls reach real Swiggy (practice or live mode)."""
+        return get_settings().swiggy_mode != "fake"
+
+    @property
+    def practice(self) -> bool:
+        return get_settings().swiggy_mode == "practice"
 
     @asynccontextmanager
     async def _session(self, surface: Surface):
@@ -199,7 +242,11 @@ class SwiggyClient:
         name: str,
         arguments: dict[str, Any] | None = None,
     ):
-        log.info("swiggy_tool_call", surface=surface.value, tool=name, live=self.live)
+        mode = get_settings().swiggy_mode
+        if mode == "practice" and name in SPENDS_MONEY:
+            log.info("swiggy_tool_call_stopped", surface=surface.value, tool=name, mode=mode)
+            return _practice_result(name, next(_practice_ids))
+        log.info("swiggy_tool_call", surface=surface.value, tool=name, mode=mode)
         async with self._session(surface) as session:
             result = await session.call_tool(name, arguments or {})
         if result.is_error:

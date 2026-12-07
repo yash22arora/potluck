@@ -10,11 +10,12 @@ basket, a food order, or a table booking. It remembers each flatmate's tastes
 (and regular guests', if they ask it to), never spends a rupee without a
 flatmate tapping confirm, and keeps a list of pending splits per order.
 
-> **Status: phases 0 to 3 done.** The skeleton deploys, the Swiggy MCP client
-> and OAuth work against real Instamart data, the web room works (invite links,
-> guests, live updates, votes), and a fake Swiggy stands in for the real one
-> whenever `DRY_RUN` is on, with every failure the agent must survive available
-> on demand. The agent only echoes so far; phase 4 (the day-plan graph) is next.
+> **Status: phases 0 to 4 done.** Say "let's order biryani" in the room and
+> Potluck asks where food goes (once), proposes a restaurant and dishes for
+> everyone who's in, takes edits ("add a raita"), and orders when a flatmate
+> confirms, by UPI or cash. The plan is a LangGraph checkpointed in Postgres,
+> so the server can restart while it waits for a tap. Still dry-run against a
+> fake Swiggy; the intent classifier (phase 5) is next.
 
 ## Why it exists
 
@@ -57,8 +58,10 @@ DRY_RUN=false make probe c="search milk"       # the real Instamart
 ```
 
 With `DRY_RUN=true` (the default) every Swiggy call goes to a fake Swiggy
-instead, with seeded restaurants, groceries and tables. You can break it on
-purpose while the app runs:
+instead, with seeded restaurants, groceries and tables. Set `SWIGGY_DATA=live`
+as well for **practice mode**: your real Swiggy addresses, search, menus and
+prices, with ordering stopped before it reaches Swiggy (Confirm says what it
+would have ordered). The fake can be broken on purpose while the app runs:
 
 ```bash
 make fake c="state"
@@ -85,8 +88,9 @@ does it.
 
 `/readyz` will tell you what's still missing (database, API keys). Model
 provider is configurable — `PLANNER_MODEL` and `CLASSIFIER_MODEL` take
-`provider:model` strings, so Anthropic and OpenAI are both fine, and the two
-roles can come from different vendors.
+`provider:model` strings. The defaults are OpenAI (`gpt-6.2-sol` plans,
+`gpt-6-luna` classifies), so `OPENAI_API_KEY` is the only key you need; another
+provider works by setting its model string and its key.
 
 ## Layout
 
@@ -94,6 +98,7 @@ roles can come from different vendors.
 potluck/    config · llm · logging · main (FastAPI) · worker (scheduler) · db
             room (people, tokens, live updates) · api · web (the room page) · agent
             swiggy (client, OAuth, and fake/ — the stand-in used under DRY_RUN)
+            graph (the day-plan LangGraph: planner, Swiggy Food, nodes)
 alembic/    async migrations
 docker/     Dockerfile + entrypoint (web | worker | migrate)
 docs/       the build plan
@@ -109,7 +114,7 @@ docs/       the build plan
 | 1 | Web room: invite link, members, guests | ✅ |
 | 2 | Swiggy MCP client + OAuth | ✅ |
 | 3 | Fake Swiggy MCP server, dry-run everything | ✅ |
-| 4 | The day-plan graph, with pause-and-confirm | |
+| 4 | The day-plan graph, with pause-and-confirm (order-in) | ✅ |
 | 5 | Intent classifier + eval set | |
 | 6 | Memory: per member and per group, "the usual" | |
 | 7 | Deduplication, the evening nudge, first real order | |

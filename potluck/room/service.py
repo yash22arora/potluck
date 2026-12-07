@@ -14,7 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from potluck.db.models import Group, GuestLink, Message, Person
 from potluck.room import clock, tokens
-from potluck.room.permissions import ACTIONS, PRESENCE, VOTES, Capability, Role, can
+from potluck.room.permissions import (
+    ACTIONS,
+    ANSWERS,
+    PAYMENT_METHODS,
+    PRESENCE,
+    VOTES,
+    Capability,
+    Role,
+    can,
+)
 
 MAX_NAME = 40
 MAX_BODY = 1000
@@ -254,6 +263,7 @@ async def post_message(
     kind: str,
     body: str | None = None,
     action: str | None = None,
+    payload: dict | None = None,
 ) -> tuple[Message, bool]:
     """Store what someone said or tapped. Returns (message, created).
 
@@ -283,8 +293,14 @@ async def post_message(
         if action in VOTES and await presence_tonight(session, person.id) == "skip":
             raise RoomError("skipping", "You're skipping tonight. Tap I'm in to vote.", status=409)
         body = None
+        payload = None
+    elif kind == "answer":
+        payload = _check_answer(person, action, payload)
+        body = _answer_line(action, payload)
     else:
-        raise RoomError("bad_kind", "kind is 'text' or 'action'.")
+        raise RoomError("bad_kind", "kind is 'text', 'action' or 'answer'.")
+    if kind == "text":
+        payload = None
 
     stmt = (
         insert(Message)
@@ -295,6 +311,7 @@ async def post_message(
             kind=kind,
             body=body,
             action=action,
+            payload=payload,
             client_msg_id=client_msg_id,
         )
         .on_conflict_do_nothing(constraint="uq_message_person_client_id")
@@ -307,6 +324,47 @@ async def post_message(
         return await session.get(Message, new_id), True
     # Lost a race with a concurrent retry of the same message.
     return await _by_client_id(session, person.id, client_msg_id), False
+
+
+def _check_answer(person: Person, action: str | None, payload: dict | None) -> dict:
+    """An answer to one of Potluck's cards. Who may answer is checked here; whether
+    the card is still open is the agent's call, since only it knows."""
+    if action not in ANSWERS:
+        raise RoomError("bad_action", f"Answers are: {', '.join(ANSWERS)}.")
+    if not can(person.role, ANSWERS[action]):
+        what = "pick the address" if action == "address" else "confirm orders"
+        raise RoomError("forbidden", f"Only flatmates can {what}.", status=403)
+    payload = payload or {}
+    card, version = payload.get("card"), payload.get("version")
+    if not isinstance(card, str) or not 1 <= len(card) <= 64:
+        raise RoomError("bad_answer", "Which card is this an answer to?")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise RoomError("bad_answer", "Which version of the card is this?")
+    clean: dict = {"card": card, "version": version}
+    if action == "confirm":
+        if payload.get("payment") not in PAYMENT_METHODS:
+            raise RoomError("bad_answer", "Pick how to pay: UPI or cash.")
+        clean["payment"] = payload["payment"]
+    if action == "address":
+        address_id, tag = payload.get("address_id"), payload.get("tag")
+        if not isinstance(address_id, str) or not 1 <= len(address_id) <= 64:
+            raise RoomError("bad_answer", "Which address?")
+        clean["address_id"] = address_id
+        clean["tag"] = str(tag or "")[:40]
+    return clean
+
+
+def _answer_line(action: str, payload: dict) -> str:
+    """What everyone sees in the room, so nobody has to decode a payload."""
+    if action == "confirm":
+        return f"Confirmed, paying by {'UPI' if payload['payment'] == 'UPI' else 'cash'}"
+    if action == "address":
+        return f"Deliver to {payload['tag'] or 'that address'}"
+    return {
+        "not_this": "Not this one",
+        "paid": "I've paid",
+        "locate": "Show the addresses nearest me",
+    }[action]
 
 
 async def _by_client_id(
@@ -339,11 +397,33 @@ async def presence_tonight(session: AsyncSession, person_id: int) -> str | None:
     )
 
 
-async def post_potluck(session: AsyncSession, group_id: int, room_date: date, body: str) -> Message:
-    message = Message(group_id=group_id, room_date=room_date, kind="potluck", body=body)
+async def post_potluck(
+    session: AsyncSession,
+    group_id: int,
+    room_date: date,
+    body: str,
+    payload: dict | None = None,
+) -> Message:
+    message = Message(
+        group_id=group_id, room_date=room_date, kind="potluck", body=body, payload=payload
+    )
     session.add(message)
     await session.commit()
     return message
+
+
+async def tonight(
+    session: AsyncSession, group_id: int, room_date: date, limit: int = 40
+) -> list[tuple[Message, Person | None]]:
+    """The last `limit` messages tonight, oldest first: what the planner reads."""
+    rows = await session.execute(
+        select(Message, Person)
+        .outerjoin(Person, Person.id == Message.person_id)
+        .where(Message.group_id == group_id, Message.room_date == room_date)
+        .order_by(Message.id.desc())
+        .limit(limit)
+    )
+    return list(reversed([(m, p) for m, p in rows.all()]))
 
 
 async def messages_after(
@@ -365,6 +445,7 @@ def serialize(message: Message, person: Person | None) -> dict:
         "kind": message.kind,
         "body": message.body,
         "action": message.action,
+        "payload": message.payload,
         "client_msg_id": message.client_msg_id,
         "created_at": message.created_at.isoformat() if message.created_at else None,
         "person": None

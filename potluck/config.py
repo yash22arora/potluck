@@ -27,22 +27,38 @@ class Settings(BaseSettings):
 
     # --- safety ------------------------------------------------------------
     # The master switch. While true, no tool call that spends money runs for
-    # real; the Swiggy client routes to the mock instead. Default is ON so
-    # that forgetting to set it can never cost you a biryani.
+    # real. Default is ON so that forgetting to set it can never cost you a
+    # biryani.
     dry_run: bool = True
+    # Where Swiggy's data comes from while DRY_RUN is on:
+    #   fake  the in-process fake Swiggy: made-up restaurants and addresses
+    #   live  practice mode: real Swiggy for everything (your addresses, real
+    #         search, menus and cart) except the calls that spend money, which
+    #         the client stops and answers itself
+    # Ignored when DRY_RUN is off: then everything is live.
+    swiggy_data: Literal["fake", "live"] = "fake"
     daily_budget_inr: int = 1500
 
     # --- database ----------------------------------------------------------
     database_url: str = "postgresql+asyncpg://potluck:potluck@localhost:5432/potluck"
+
+    @property
+    def swiggy_mode(self) -> Literal["fake", "practice", "live"]:
+        """fake: nothing real. practice: real data, no money. live: real orders."""
+        if not self.dry_run:
+            return "live"
+        return "practice" if self.swiggy_data == "live" else "fake"
+
     db_echo: bool = False
 
     # --- models ------------------------------------------------------------
-    # "provider:model" strings, resolved by langchain's init_chat_model.
-    planner_model: str = "anthropic:claude-sonnet-4-5"
+    # "provider:model" strings, resolved by langchain's init_chat_model. OpenAI
+    # by default; any provider init_chat_model knows works with its key set.
+    planner_model: str = "openai:gpt-6.2-sol"
     # The cheap model that labels every message (phase 5). GATE_MODEL is the
     # old name from the relevance-gate plan and is still accepted.
     classifier_model: str = Field(
-        default="openai:gpt-4o-mini",
+        default="openai:gpt-6-luna",
         validation_alias=AliasChoices("classifier_model", "gate_model"),
     )
     anthropic_api_key: str | None = None

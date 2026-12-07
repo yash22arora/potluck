@@ -65,7 +65,9 @@ async def _read_events(http, token, after, sink: list, ready: asyncio.Event):
                     sink.append(data)
 
 
-async def test_two_phones_see_each_other_live(server, db):
+async def test_two_phones_see_each_other_live(server, db, planner):
+    """And Potluck's answer, which arrives on its own after the POST returns."""
+    planner.when("order in", search="biryani", wanted=["chicken biryani"])
     flat = await service.create_group(db, "Flat 4B", ["Yash", "Rohan"])
     async with httpx.AsyncClient(base_url=server, timeout=10) as http:
         yash = await _join(http, flat.invite_code, "Yash", "phone-yash-0123456789")
@@ -96,6 +98,7 @@ async def test_two_phones_see_each_other_live(server, db):
     for seen in (seen_by_yash, seen_by_rohan):
         assert [m["kind"] for m in seen] == ["text", "potluck"], "once each, no duplicate"
         assert seen[0]["person"]["name"] == "Rohan"
+        assert seen[1]["payload"]["card"]["type"] == "address", "it asks where food goes"
 
 
 async def test_a_reconnect_catches_up_from_the_database(server, db):

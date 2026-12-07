@@ -213,12 +213,14 @@ function enterRoom(token, me) {
     lastId: 0,
     seen: new Map(), // server id → message
     pendingByClientId: new Map(), // client id → <li>
+    cards: new Map(), // card id → { version, nodes, closed }
     stream: null,
     retryDelay: 1000,
   };
 
   app.querySelector(".group-name").textContent = me.group.name;
   app.querySelector(".tonight").textContent = `Tonight, ${niceDate(me.room_date)}`;
+  showMode(me.swiggy);
   wireTopBar(state);
   wireDock(state);
   maybeHomeScreenHint();
@@ -227,6 +229,22 @@ function enterRoom(token, me) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !state.stream) openStream(state);
   });
+}
+
+// Which Swiggy this room is talking to. Never let anyone wonder whether a tap
+// spends money.
+const MODE_NOTES = {
+  fake: "Practice with a pretend Swiggy: made-up restaurants, nothing is ordered.",
+  practice: "Practice mode: real Swiggy menus and prices. Nothing is ordered or charged.",
+  live: "Live: Confirm places a real Swiggy order.",
+};
+
+function showMode(mode) {
+  const note = app.querySelector(".mode-note");
+  if (!note || !MODE_NOTES[mode]) return;
+  note.textContent = MODE_NOTES[mode];
+  note.dataset.mode = mode;
+  note.hidden = false;
 }
 
 async function loadHistory(state) {
@@ -305,6 +323,7 @@ function addMessage(state, m) {
   state.lastId = Math.max(state.lastId, m.id);
 
   const node = renderMessage(state, m);
+  trackCards(state, m, node);
   const pending = m.client_msg_id && state.pendingByClientId.get(m.client_msg_id);
   if (pending) {
     pending.replaceWith(node);
@@ -321,17 +340,264 @@ function addMessage(state, m) {
 
 function renderMessage(state, m) {
   const mine = m.person && m.person.id === state.me.person.id;
+  if (m.kind === "potluck" && m.payload && m.payload.card) return renderCard(state, m);
+  if (m.kind === "answer") {
+    return el("li", "vote-line answer-line", `${mine ? "You" : m.person.name}: ${m.body}`);
+  }
   if (m.kind === "action") {
     const who = mine ? "You" : m.person ? m.person.name : "Someone";
     const words = mine ? VOTE_WORDS[m.action].replace(/^is /, "are ").replace(/^votes /, "vote ")
       : VOTE_WORDS[m.action];
     return el("li", "vote-line", `${who} ${words}`);
   }
-  const item = el("li", "msg" + (mine ? " mine" : "") + (m.kind === "potluck" ? " potluck" : ""));
+  const placed = m.kind === "potluck" && m.payload && m.payload.placed;
+  const practice = m.kind === "potluck" && m.payload && m.payload.practice;
+  const item = el("li", "msg" + (mine ? " mine" : "") + (m.kind === "potluck" ? " potluck" : "")
+    + (placed ? " placed" : "") + (practice ? " practice" : ""));
   const name = m.kind === "potluck" ? "Potluck" : m.person ? m.person.name : "";
   item.append(el("p", "who-said", name + (m.person && m.person.role !== "flatmate" ? " (guest)" : "")));
   item.append(el("p", "bubble", m.body || ""));
   return item;
+}
+
+// --- Potluck's cards -------------------------------------------------------
+//
+// A card is a question only a flatmate can answer: which address, confirm this
+// order, have you paid. The server decides what's still open; this page just
+// follows along: a newer version of a card retires the older one, and a
+// message that "closes" a card retires it for good.
+
+const rupees = (n) => (n === null || n === undefined ? "" : `₹${n}`);
+
+function renderCard(state, m) {
+  const card = m.payload.card;
+  const item = el("li", "msg potluck card-msg");
+  item.append(el("p", "who-said", "Potluck"));
+  const box = el("section", `card card-${card.type}`);
+  box.dataset.card = card.id;
+  if (card.type === "proposal") buildProposal(state, box, card);
+  else if (card.type === "address") buildAddress(state, box, card, m.body);
+  else if (card.type === "payment") buildPayment(state, box, card, m.body);
+  else box.append(el("p", "card-lead", m.body || ""));
+  box.append(el("p", "card-state"));
+  item.append(box);
+  return item;
+}
+
+function buildProposal(state, box, card) {
+  const head = el("header", "card-head");
+  head.append(el("h3", "card-title", card.restaurant.name));
+  const meta = [`For ${card.headcount}`, `to ${card.address}`];
+  if (card.restaurant.eta) meta.push(`about ${card.restaurant.eta} min`);
+  head.append(el("p", "card-meta", meta.join(", ")));
+  box.append(head);
+
+  const lines = el("ul", "lines");
+  for (const item of card.items) {
+    const li = el("li");
+    li.append(el("span", "qty", `${item.quantity} ×`));
+    const dish = el("span", "dish");
+    const mark = el("i", `food-mark ${item.veg ? "veg" : "non-veg"}`);
+    mark.setAttribute("aria-label", item.veg ? "veg" : "non-veg");
+    dish.append(mark, document.createTextNode(item.name));
+    li.append(dish, el("span", "amt", rupees(item.total)));
+    lines.append(li);
+  }
+  box.append(lines);
+
+  const bill = el("dl", "bill");
+  const row = (label, value, cls) => {
+    if (value === "" || value === null || value === undefined) return;
+    const wrap = el("div", cls || "");
+    wrap.append(el("dt", "", label), el("dd", "", value));
+    bill.append(wrap);
+  };
+  row("Item total", rupees(card.bill.item_total));
+  row("Delivery", card.bill.delivery === 0 ? "Free" : rupees(card.bill.delivery));
+  row("Taxes and charges", rupees(card.bill.taxes));
+  row("To pay", rupees(card.bill.to_pay), "total");
+  box.append(bill);
+  if (card.note) box.append(el("p", "card-meta", `Note for the restaurant: ${card.note}`));
+
+  if (!state.me.can.confirm_order) {
+    box.append(el("p", "card-note", "A flatmate confirms orders. Tell Potluck what to change."));
+    return;
+  }
+  const actions = el("div", "card-actions");
+  const pay = el("div", "pay");
+  pay.setAttribute("role", "group");
+  pay.setAttribute("aria-label", "Pay by");
+  pay.append(el("span", "pay-label", "Pay by"));
+  let chosen = null;
+  const confirm = el("button", "primary", "Choose how to pay");
+  confirm.disabled = true;
+  for (const method of card.payments) {
+    const button = el("button", "", method === "Cash" ? "Cash on delivery" : "UPI");
+    button.type = "button";
+    button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => {
+      chosen = method;
+      for (const b of pay.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === button));
+      confirm.disabled = false;
+      confirm.textContent = `Confirm order, ${rupees(card.bill.to_pay)}`;
+    });
+    pay.append(button);
+  }
+  const notThis = el("button", "quiet", "Not this");
+  confirm.addEventListener("click", () =>
+    answer(state, box, "confirm", { card: card.id, version: card.version, payment: chosen }));
+  notThis.addEventListener("click", () =>
+    answer(state, box, "not_this", { card: card.id, version: card.version }));
+  actions.append(pay, confirm, notThis);
+  box.append(actions);
+}
+
+// The top three, in Swiggy's order (nearest first when it had a location);
+// the rest one tap away.
+const TOP_ADDRESSES = 3;
+
+function buildAddress(state, box, card, lead) {
+  box.append(el("p", "card-lead", lead || "Where should food go?"));
+  const canPick = state.me.can.change_address;
+  const list = el("div", "options card-actions");
+  const extra = [];
+  card.options.forEach((option, index) => {
+    const button = el("button", "option" + (option.id === card.suggested ? " suggested" : ""));
+    button.type = "button";
+    button.append(el("strong", "", option.tag));
+    if (option.area) button.append(el("span", "", option.area));
+    button.disabled = !canPick;
+    button.addEventListener("click", () => answer(state, box, "address", {
+      card: card.id, version: card.version, address_id: option.id, tag: option.tag,
+    }));
+    if (index >= TOP_ADDRESSES && option.id !== card.suggested) {
+      button.hidden = true;
+      extra.push(button);
+    }
+    list.append(button);
+  });
+  const tools = el("div", "option-tools");
+  if (extra.length) {
+    const more = el("button", "quiet", `More addresses (${extra.length})`);
+    more.type = "button";
+    more.addEventListener("click", () => {
+      extra.forEach((b) => { b.hidden = false; });
+      more.remove();
+    });
+    tools.append(more);
+  }
+  if (canPick && !card.near && locationPossible()) {
+    const near = el("button", "quiet", "Nearest to me");
+    near.type = "button";
+    near.addEventListener("click", async () => {
+      near.disabled = true;
+      const location = await currentLocation({ ask: true });
+      if (!location) {
+        near.disabled = false;
+        setStatus("Couldn't get your location. Check this site's location permission.");
+        return;
+      }
+      answer(state, box, "locate", { card: card.id, version: card.version }, { location });
+    });
+    tools.append(near);
+  }
+  if (tools.childElementCount) list.append(tools);
+  box.append(list);
+  if (card.near) {
+    const whose = card.near === state.me.person.name ? "you are" : `${card.near} is`;
+    box.append(el("p", "card-meta", `In Swiggy's order for where ${whose}.`));
+  }
+  if (!canPick) {
+    box.append(el("p", "card-note", "A flatmate picks where food goes."));
+  }
+}
+
+// --- where am I (roughly) -----------------------------------------------
+//
+// Only ever used to let Swiggy rank saved addresses, and only sent when the
+// person tapped "Nearest to me" or already allowed location for this site.
+// Browsers only offer it on HTTPS or localhost.
+
+function locationPossible() {
+  return Boolean(navigator.geolocation) && window.isSecureContext;
+}
+
+async function currentLocation({ ask }) {
+  if (!locationPossible()) return null;
+  if (!ask) {
+    try {
+      const permission = await navigator.permissions.query({ name: "geolocation" });
+      if (permission.state !== "granted") return null;
+    } catch {
+      return null;
+    }
+  }
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => resolve(null),
+      { enableHighAccuracy: false, timeout: ask ? 15000 : 2500, maximumAge: 10 * 60 * 1000 },
+    );
+  });
+}
+
+function buildPayment(state, box, card, lead) {
+  box.append(el("p", "card-lead", lead || "Pay in your UPI app."));
+  box.append(el("p", "card-amount", rupees(card.amount)));
+  if (!state.me.can.confirm_order) return;
+  const actions = el("div", "card-actions");
+  if (card.upi_url && card.upi_url.startsWith("upi://")) {
+    const open = el("a", "button-link", "Open UPI app");
+    open.href = card.upi_url;
+    actions.append(open);
+  }
+  const paid = el("button", "primary", "I've paid");
+  paid.addEventListener("click", () => answer(state, box, "paid", { card: card.id, version: card.version }));
+  actions.append(paid);
+  box.append(actions);
+}
+
+async function answer(state, box, action, payload, extra = {}) {
+  box.classList.add("busy");
+  for (const b of box.querySelectorAll("button")) b.disabled = true;
+  await send(state, { kind: "answer", action, payload, ...extra });
+  box.classList.remove("busy");
+  if (!box.dataset.state) {
+    for (const b of box.querySelectorAll("button")) b.disabled = false;
+    const confirm = box.querySelector(".card-actions .primary");
+    const unpicked = box.querySelector('.pay button[aria-pressed="true"]') === null;
+    if (confirm && box.classList.contains("card-proposal") && unpicked) confirm.disabled = true;
+  }
+}
+
+function trackCards(state, m, node) {
+  const payload = m.payload || {};
+  if (m.kind !== "potluck") return;
+  if (payload.card) {
+    const entry = state.cards.get(payload.card.id) || { version: 0, nodes: [], closed: false };
+    if (payload.card.version > entry.version) {
+      entry.nodes.forEach((n) => retire(n, "Changed: see the newer card below."));
+      entry.version = payload.card.version;
+    }
+    entry.nodes.push(node);
+    state.cards.set(payload.card.id, entry);
+    if (entry.closed) retire(node, "");
+  }
+  for (const id of payload.closes || []) {
+    const entry = state.cards.get(id) || { version: 0, nodes: [], closed: false };
+    entry.closed = true;
+    state.cards.set(id, entry);
+    entry.nodes.forEach((n) => retire(n, ""));
+  }
+}
+
+function retire(node, note) {
+  const box = node.querySelector(".card");
+  if (!box || box.dataset.state) return;
+  box.dataset.state = note ? "changed" : "closed";
+  for (const b of box.querySelectorAll("button")) b.disabled = true;
+  const label = box.querySelector(".card-state");
+  if (label && note) label.textContent = note;
 }
 
 function renderEmpty(state) {
@@ -404,6 +670,13 @@ async function send(state, payload, optimistic) {
     app.querySelector(".feed").append(node);
     window.scrollTo(0, document.body.scrollHeight);
     renderEmpty(state);
+  }
+  // A message can carry the sender's rough location when they've already let
+  // this site have it (never asks here), so the first address card Swiggy
+  // ranks is already ordered for where they are.
+  if (payload.kind === "text" && !body.location) {
+    const location = await currentLocation({ ask: false });
+    if (location) body.location = location;
   }
   // Same client id on every attempt: the server stores it once however many
   // of these get through.

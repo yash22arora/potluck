@@ -160,7 +160,7 @@ a missing payment method is rejected, and there is no cart-value limit (the
 
 ---
 
-## 4 — The day-plan graph
+## 4 — The day-plan graph ✅
 
 The key phase.
 
@@ -184,6 +184,22 @@ application.
 
 **You learn** durable execution and human-in-the-loop — the thing people mean
 when they say they have built an agent.
+
+**What got built (Dec 6, 2026).** Order-in only, by choice; cooking and eating
+out reuse the shape. `potluck/graph/`: nine nodes, three of them pauses (which
+address, Confirm, I've paid). The model answers two structured questions (what
+does the room want, which menu ids), and code does the rest: restaurant from
+Swiggy's ranking, ids checked against the real menu, every number from
+Swiggy's cart. The room got cards (proposal, address, UPI payment) and
+flatmate-only answers to them, checked by version so an edited proposal can't
+be confirmed from its older copy.
+
+The "done when" is `test_a_restart_mid_pause_still_orders`: the graph's
+connections are thrown away while it waits at the card, and Confirm still
+places the order from the checkpoint. Its harder sibling,
+`test_dying_while_placing_never_places_twice`, kills the run *after* Swiggy
+took the order: the next event finds it stuck in `place_order` and, instead of
+re-running it, tells the room to check the app.
 
 ---
 

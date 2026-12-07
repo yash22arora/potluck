@@ -6,7 +6,7 @@
 
 Phase 2 added the Swiggy OAuth routes (/auth/swiggy/...); phase 1 the room:
 its API under /api and the page that uses it under /r and /g. Phase 3 adds
-/fake-swiggy/..., the fake's switches, but only under DRY_RUN outside prod.
+/fake-swiggy/..., the fake's switches, but only in fake mode outside prod.
 """
 
 from contextlib import asynccontextmanager
@@ -15,10 +15,11 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from potluck import __version__, web
+from potluck import __version__, agent, web
 from potluck.api import errors, fake_swiggy, room, swiggy_auth
 from potluck.config import get_settings
 from potluck.db.session import dispose_engine, get_engine
+from potluck.graph import close_graph
 from potluck.llm import configured_models, missing_api_keys
 from potluck.logging import configure_logging, get_logger
 from potluck.swiggy.servers import all_urls
@@ -34,12 +35,16 @@ async def lifespan(app: FastAPI):
         "starting",
         env=settings.env,
         dry_run=settings.dry_run,
+        swiggy=settings.swiggy_mode,
         models=configured_models(),
-        swiggy=all_urls(),
+        swiggy_urls=all_urls(),
     )
     if settings.dry_run is False:
         log.warning("dry_run_disabled", detail="this process can spend real money")
     yield
+    # Let in-flight agent runs finish (each checkpoints as it goes), then close.
+    await agent.drain()
+    await close_graph()
     await dispose_engine()
     log.info("stopped")
 
@@ -51,7 +56,7 @@ app.include_router(room.router)
 web.mount(app)
 
 # Switches for the fake Swiggy exist only where the fake is what's being used.
-if get_settings().dry_run and get_settings().env != "prod":
+if get_settings().swiggy_mode == "fake" and get_settings().env != "prod":
     app.include_router(fake_swiggy.router)
 
 
@@ -63,6 +68,7 @@ async def root() -> dict:
         "version": __version__,
         "env": settings.env,
         "dry_run": settings.dry_run,
+        "swiggy": settings.swiggy_mode,
     }
 
 

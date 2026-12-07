@@ -18,6 +18,7 @@ Swiggy's `{success, data, message}` envelope, or raises `ToolError`.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -120,7 +121,12 @@ def _matches(query: str, *fields: str) -> bool:
 
 
 def get_addresses(world: World, args: dict) -> tuple[dict, str]:
-    # Like the real one, it declines to pick for you.
+    # Like the real one, it declines to pick for you, and a location hint puts
+    # nearby addresses first (the real one does this for eligible accounts).
+    addresses = list(ADDRESSES)
+    if args.get("latitude") is not None and args.get("longitude") is not None:
+        here = (args["latitude"], args["longitude"])
+        addresses.sort(key=lambda a: _distance_km(here, (a["latitude"], a["longitude"])))
     return (
         {
             "addresses": [
@@ -131,15 +137,24 @@ def get_addresses(world: World, args: dict) -> tuple[dict, str]:
                     "area": a["area"],
                     "city": a["city"],
                 }
-                for a in ADDRESSES
+                for a in addresses
             ],
             "resolution": {
                 "needsUserClarification": True,
-                "candidateAddressIds": [a["id"] for a in ADDRESSES],
+                "candidateAddressIds": [a["id"] for a in addresses],
             },
         },
         f"Found {len(ADDRESSES)} saved addresses. Ask the user which one to use.",
     )
+
+
+def _distance_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lng1, lat2, lng2 = map(math.radians, (*a, *b))
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
+    )
+    return 2 * 6371 * math.asin(math.sqrt(h))
 
 
 # --- food ------------------------------------------------------------------

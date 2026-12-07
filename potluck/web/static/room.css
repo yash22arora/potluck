@@ -271,6 +271,21 @@ input {
   padding: 0.2rem 0.7rem;
 }
 .msg.potluck .who-said { color: var(--leaf); font-weight: 600; }
+/* What a Confirm would have done, in practice mode: the shape of an order,
+   clearly not one. */
+.msg.potluck.practice .bubble {
+  border-left: 4px dashed var(--turmeric);
+  padding: 0.5rem 0.8rem;
+}
+
+/* The one message that means money moved: an order went in. */
+.msg.potluck.placed .bubble {
+  border-left: 4px solid var(--turmeric);
+  background: var(--turmeric-soft);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  padding: 0.5rem 0.8rem;
+  font-weight: 600;
+}
 
 .vote-line {
   font-size: var(--step--1);
@@ -278,7 +293,129 @@ input {
   padding: 0.1rem 0.6rem;
 }
 
+.answer-line { color: var(--ink); }
+
 .empty { color: var(--muted); text-align: center; margin: 1.5rem 0; }
+
+.mode-note {
+  margin: 0 0 0.6rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 10px;
+  font-size: var(--step--1);
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  color: var(--muted);
+}
+.mode-note[data-mode="live"] { border: 1px solid var(--chilli); color: var(--ink); }
+
+/* --- cards: the questions only a flatmate answers -------------------------- */
+
+.msg.card-msg { max-width: 100%; align-self: stretch; }
+
+.card {
+  background: var(--surface);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 var(--rim-hi);
+  padding: 0.9rem 1rem 0.8rem;
+  border-left: 4px solid var(--leaf);
+}
+.card[data-state] { opacity: 0.6; border-left-color: var(--line); }
+.card[data-state] .card-actions,
+.card[data-state] .card-note { display: none; }
+.card.busy { opacity: 0.75; }
+
+.card-head { margin-bottom: 0.5rem; }
+.card-title {
+  font: 700 var(--step-1)/1.15 var(--display);
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+.card-meta, .card-note, .card-state { font-size: var(--step--1); color: var(--muted); margin: 0.2rem 0 0; }
+.card-state:empty { display: none; }
+.card-lead { margin: 0 0 0.6rem; }
+
+.lines { list-style: none; margin: 0; padding: 0; }
+.lines li {
+  display: grid;
+  grid-template-columns: 2.4rem 1fr auto;
+  gap: 0.4rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px dashed var(--line);
+  align-items: baseline;
+}
+.lines .qty { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lines .amt { font-variant-numeric: tabular-nums; }
+
+/* The Indian food label: a square with a dot, green for veg, brown-red for not. */
+.food-mark {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.4rem;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  position: relative;
+  vertical-align: -0.05rem;
+}
+.food-mark::after {
+  content: "";
+  position: absolute;
+  inset: 0.14rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.food-mark.veg { color: var(--leaf); }
+.food-mark.non-veg { color: var(--chilli); }
+
+.bill { margin: 0.5rem 0 0; font-size: 0.9rem; }
+.bill div { display: flex; justify-content: space-between; padding: 0.1rem 0; }
+.bill dt { color: var(--muted); }
+.bill dd { margin: 0; font-variant-numeric: tabular-nums; }
+.bill .total { font-weight: 700; font-size: var(--step-0); padding-top: 0.35rem; }
+.bill .total dt { color: var(--ink); }
+
+.card-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.8rem; align-items: center; }
+.pay { display: flex; gap: 0.4rem; align-items: center; flex-basis: 100%; flex-wrap: wrap; }
+.pay-label { font-size: var(--step--1); color: var(--muted); margin-right: 0.2rem; }
+.pay button[aria-pressed="true"] { background: var(--turmeric-soft); border-color: var(--turmeric); font-weight: 600; }
+
+.card-actions .primary {
+  background: var(--turmeric);
+  border-color: var(--turmeric);
+  color: #1e2a31;
+  font-weight: 700;
+}
+.card-actions .primary:disabled { background: var(--surface); border-color: var(--line); color: var(--muted); font-weight: 400; cursor: not-allowed; }
+.card-actions .quiet { background: transparent; }
+
+.options { flex-direction: column; align-items: stretch; margin-top: 0; }
+.option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  border-radius: 10px;
+  text-align: left;
+  padding: 0.5rem 0.8rem;
+}
+.option span { font-size: var(--step--1); color: var(--muted); }
+.option.suggested { border-color: var(--turmeric); border-width: 2px; }
+.option-tools { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.option-tools button { min-height: 40px; padding: 0.4rem 0.9rem; font-size: 0.9rem; }
+.option:disabled { cursor: default; }
+
+.card-amount { font: 700 var(--step-2)/1 var(--display); margin: 0.2rem 0 0; font-variant-numeric: tabular-nums; }
+
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.55rem 1rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+}
 
 /* --- the dock ----------------------------------------------------------- */
 

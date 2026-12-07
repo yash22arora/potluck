@@ -24,6 +24,7 @@ from sqlalchemy import (
     false,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from potluck.db.base import Base
@@ -112,6 +113,16 @@ class Group(Base):
     invite_code: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    # Where food goes: a Swiggy address id and the tag people say ("Home").
+    # Picked by a flatmate in the room and re-asked when it goes stale. Phase 6
+    # moves it to the facts store. Personal data: never logged, never sent to a
+    # model beyond the tag.
+    delivery_address_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    delivery_address_tag: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    delivery_address_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
 
 class Person(Base):
     """Anyone in a group's room: a flatmate or a guest.
@@ -185,7 +196,7 @@ class Message(Base):
     __table_args__ = (
         UniqueConstraint("person_id", "client_msg_id", name="uq_message_person_client_id"),
         Index("ix_messages_room", "group_id", "room_date", "id"),
-        CheckConstraint("kind IN ('text', 'action', 'potluck')", name="ck_message_kind"),
+        CheckConstraint("kind IN ('text', 'action', 'potluck', 'answer')", name="ck_message_kind"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -194,11 +205,15 @@ class Message(Base):
     person_id: Mapped[int | None] = mapped_column(
         ForeignKey("people.id", ondelete="SET NULL"), nullable=True
     )
-    # text | action | potluck
+    # text | action | potluck | answer
     kind: Mapped[str] = mapped_column(String(16))
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # in | skip | cook | order | out   (only when kind == "action")
+    # action: in | skip | cook | order | out
+    # answer: confirm | not_this | address | paid
     action: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # potluck: {"card": {...}} and/or {"closes": [card ids]}
+    # answer:  {"card": id, "version": n, "payment"?, "address_id"?, "tag"?}
+    payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     client_msg_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -87,8 +87,8 @@ Full plan with rationale: `docs/BUILD_PLAN.md`.
 | 1 | Web room, echo out (members, roles, guest links) | **done** |
 | 2 | Swiggy MCP client + OAuth, no agent | **done** |
 | 3 | Fake Swiggy MCP server + `DRY_RUN` | **done** |
-| 4 | Day-plan graph with `interrupt()` | next, the key phase |
-| 5 | Intent classifier + eval set | |
+| 4 | Day-plan graph with `interrupt()` (order-in) | **done** |
+| 5 | Intent classifier + eval set | next |
 | 6 | Memory (member, group, guests) | |
 | 7 | Dedup, nudge, first real order | |
 | 7.5 | Pending splits | |
@@ -112,7 +112,9 @@ potluck/
                  errors.py — one error shape: {"error": {code, message}}
                  fake_swiggy.py — /fake-swiggy/... switches (DRY_RUN, not prod)
   room/          clock · permissions · tokens · broker · service
-  agent/         RoomEvent in, replies out; echo.py until phase 4
+  agent/         RoomEvent in (submit → background); day_plan.py drives the graph
+  graph/         planner (the model's two questions) · food (Swiggy Food calls)
+                 state (Plan, Deps) · nodes · build (graph + checkpointer pool)
   web/           the room page: static HTML/CSS/JS, manifest, service worker
   swiggy/        servers · oauth · tokens · client
     fake/        world (state + switches) · tools (handlers + schemas)
@@ -127,7 +129,7 @@ tests/
 docs/
 ```
 
-Planned, not yet written: `classifier/`, `graph/`, `memory/`, `splits/`.
+Planned, not yet written: `classifier/`, `memory/`, `splits/`.
 
 ## Commands
 
@@ -147,12 +149,15 @@ make probe c="status"            # token state, no network
 make probe c="tools instamart"   # list a surface's tools
 make probe c="search milk"       # call search_products (the fake, under DRY_RUN)
 make probe c="snapshot"          # record Swiggy's real tool schemas (always live)
+make probe c="food biryani"      # restaurant search: Swiggy's raw answer + what Potluck reads
 DRY_RUN=false make probe c="search milk"   # the real thing
 
 make fake c="state"                              # the fake Swiggy's carts, orders, switches
 make fake c="fail checkout timeout_after_success"   # break the next call to a tool
 make fake c="out-of-stock m_raita"  /  c="upi pending"  /  c="reset"
 
+# The planner needs PLANNER_MODEL's key in .env: OPENAI_API_KEY by default.
+make planner c="let's order biryani"   # one real model call, shows the API's error if any
 make group c='create "Flat 4B" Yash Rohan'   # prints the room link
 make group c="list"                          # who's in, which names are claimed
 make dev                                     # web app on your Wi-Fi, auto-reload
@@ -256,6 +261,31 @@ into a JSON-RPC error and **the HTTP status is lost**. That is why
 surface URL that reads only the status line — instead of trying to infer 401
 from an error message.
 
+### Three Swiggy modes (Dec 6, 2026)
+
+`Settings.swiggy_mode`, from `DRY_RUN` and `SWIGGY_DATA`:
+
+| Mode | Settings | Data | Money |
+|---|---|---|---|
+| `fake` | `DRY_RUN=true` (default) | the in-process fake | none exists |
+| `practice` | `DRY_RUN=true`, `SWIGGY_DATA=live` | real Swiggy | stopped in the client |
+| `live` | `DRY_RUN=false` | real Swiggy | real orders |
+
+- **The money guard is in `SwiggyClient.call_tool`**, the one door every
+  Swiggy call goes through: in practice mode `SPENDS_MONEY` (place, checkout,
+  book, confirm, payment status) is never sent and gets a local answer
+  instead (`status: PRACTICE` for placing, an error for settling). The graph
+  turns a practice order into "this would have been ...".
+- **The graph's thread is per mode** (`group:date:mode`), so a card made in
+  one mode can't be confirmed in another. That matters because Swiggy places
+  whatever is in the *real* cart, not what an old card shows.
+- **The cached address is per mode too**, by id: `addr_fake_*` ids only count
+  in fake mode, real ones only outside it.
+- The room shows the mode in a note under the header; `/api/me` has `swiggy`.
+- `make probe c="food biryani"`: real Swiggy's raw search answer next to what
+  `graph/food.py` reads from it. The parsing was written from docs and the
+  fake, so this is the first thing to run when practice mode looks wrong.
+
 ### The fake Swiggy (phase 3)
 
 `DRY_RUN=true` sends every `SwiggyClient` call to `potluck/swiggy/fake` instead
@@ -291,7 +321,12 @@ variable invalidates every stored token — the cure is re-authorizing, and
 
 Agreed but not built. Do not lose these; do not build them early either.
 
-### Address selection (raised Sep 6, phase 2)
+### Address selection (raised Sep 6, phase 2) — built in phase 4
+
+Built: the graph asks with an address card the first time (a flatmate taps),
+caches the choice on `groups` (`delivery_address_*`), re-asks after 30 days,
+and "send it to the office" re-asks and reprices the open proposal. Still to
+do: move the cache into the phase-6 facts store. The original requirement:
 
 Instamart's `search_products` — and every cart and checkout call after it —
 requires an `addressId`. The account has ~10 saved addresses spanning home,
@@ -337,12 +372,69 @@ used by the probe script. Nothing in the agent may read it.
   anything food-related to Potluck. Keeping the agent behind its own API is what
   makes this possible later.
 
+## The day-plan graph (phase 4)
+
+`potluck/graph/nodes.py` has the diagram. What matters:
+
+- **One run per room event.** `agent.submit()` hands the event to a background
+  task; the POST returns at once and replies come over the stream.
+  `day_plan.handle` looks at tonight's thread: paused → `Command(resume=event)`,
+  idle → a fresh run. A lock per thread serialises a room, so two Confirm taps
+  at once make one order. Votes don't wake the graph; it reads them for the
+  headcount.
+- **Three pauses:** `ask_address`, `await_answer` (the proposal) and
+  `await_payment` (UPI). A node that calls `interrupt()` does nothing before it,
+  because it re-runs from the top on resume. Cards are posted by the node
+  before.
+- **The model answers two questions, as Pydantic models:** what does the
+  newest message want (`Understanding`), and which menu ids go in the cart
+  (`Selection`). Code picks the restaurant (Swiggy's ranking, open only),
+  checks every id is real and in stock, and takes every number from Swiggy's
+  cart. The model sees address tags, never addresses, and no payment details.
+- **Cards and answers.** A card is a Potluck message with `payload.card`
+  (`proposal` | `address` | `payment`, with an `id` and a `version`). People
+  answer with `kind="answer"` messages (`confirm` with a payment method,
+  `not_this`, `address`, `paid`); the service checks they're a flatmate, the
+  graph checks the card and version are the open ones. Editing the proposal
+  bumps its version; an older version's Confirm is refused.
+- **Card ids are unique for the evening across modes** (`a1-practice`): the
+  page tracks cards by id, and a repeated id inherited an older card's
+  "closed" state (practice mode's first address card showed no addresses).
+- **Addresses near you.** Swiggy never shares where saved addresses are, but
+  `get_addresses` takes the caller's latitude/longitude as a ranking hint. The
+  room sends a rough location (rounded to ~100 m) with a message when the
+  browser already has permission, and "Nearest to me" on the address card
+  asks for it. It travels on the event as `RoomEvent.location` → `Deps`
+  (runtime context), never in `as_dict()`, so it's not in messages or
+  checkpoints; `test_a_location_is_never_stored` holds that line. The card
+  shows Swiggy's top 3, the rest behind "More addresses". Browsers only give
+  location on HTTPS or localhost.
+- **A run that died midway** (not a pause) is finished on the next event,
+  *except* at `place_order` or `check_payment`, which are never re-run: the
+  room is told to check the Swiggy app and the plan resets. Timeouts at
+  `place_order` are never retried either. Phase 7 replaces "check the app"
+  with a look at Swiggy's order history and the ledger.
+- **Checkpoints:** `AsyncPostgresSaver` on a small psycopg pool (the
+  checkpointer doesn't speak asyncpg), opened lazily on the first event,
+  `setup()` creating its own tables. Runs use `durability="sync"`, so the
+  checkpoint is written before the next step starts.
+- **Not yet true:** non-negotiable 2 (the classifier comes in phase 5, so for
+  now every text message costs one planner call) and 3 (the ledger and order
+  history check come in phase 7). Both are dry-run safe until then.
+
 ## Decisions already made (don't relitigate without reason)
 
 - **LangGraph, not bare LangChain** — the Postgres checkpointer and
   `interrupt()` are the entire reason. Nothing else here needs LangChain.
 - **Provider-agnostic models** — `init_chat_model` with `"provider:model"`
-  strings. Planner and classifier are separate roles so phase 5 can put a cheap
+  strings. OpenAI by default (Dec 6, 2026: `gpt-6.2-sol` plans, `gpt-6-luna`
+  classifies), so `OPENAI_API_KEY` is the only key needed. Keys are passed to
+  the SDK from settings, never read from os.environ, and structured output uses
+  function calling so a provider switch doesn't change behaviour. OpenAI goes
+  through the **Responses API**: the GPT-6 Sol models only call tools there, and
+  on Chat Completions every planner call failed (found Dec 6, 2026).
+  `make planner c="..."` asks the real model once and prints the API's own
+  error if it fails. Planner and classifier are separate roles so phase 5 can put a cheap
   model on the hot path without touching the planner. (`GATE_MODEL` is still
   read as an alias for `CLASSIFIER_MODEL`.)
 - **One Postgres for everything** — checkpoints, memory, ledger, embeddings.
@@ -389,6 +481,22 @@ used by the probe script. Nothing in the agent may read it.
   network in tests, no second thing to start, and the switches are plain Python
   (`fake.world()`), with `/fake-swiggy/...` and `make fake` for a running app.
   The routes are only mounted with `DRY_RUN` on and `ENV` not `prod`.
+- **Order-in first (Dec 6, 2026).** Phase 4 does order-in end to end; cooking
+  (Instamart) and eating out (Dineout) reuse the same graph shape later.
+- **The agent picks, the room edits.** Potluck proposes a restaurant and dishes
+  for everyone who's in; people change it by talking ("add a raita") and a
+  flatmate confirms. Not a shortlist people build carts from.
+- **Practice mode before live (Dec 6, 2026).** Real data with money calls
+  stopped in the client, so the room can be tried for real without the phase
+  7 safeguards. `DRY_RUN=false` waits for phase 7.
+- **Questions get answers.** "What's in the cart?" is the planner's `status`
+  action, answered from graph state by code, never by the model. Saying the
+  address it's already going to is not a change; naming a saved one
+  highlights it on the card; anything said while the address card is open is
+  still understood (questions answered, a new request remembered).
+- **Payment is chosen on the card, every time.** UPI or cash on delivery;
+  Swiggy rejects an order without a method and so does the card. UPI waits for
+  "I've paid" and Swiggy's payment status before saying anything was ordered.
 - **Splits are a ledger, not memory.** Exact numbers in a Postgres table with
   an audit log; nothing about them in pgvector, and no model does the maths.
   No Splitwise integration; a "Copy for Splitwise" summary instead.

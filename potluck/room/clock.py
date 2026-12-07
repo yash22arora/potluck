@@ -16,6 +16,11 @@ def _tz() -> ZoneInfo:
     return ZoneInfo(get_settings().timezone)
 
 
+def local(at: datetime | None = None) -> datetime:
+    """A moment in the flat's own time zone, for anything a person reads."""
+    return (at or now()).astimezone(_tz())
+
+
 def now() -> datetime:
     """The one place the room asks for the time, so tests can pin it."""
     return datetime.now(UTC)

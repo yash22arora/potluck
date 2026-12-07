@@ -47,6 +47,9 @@ get_settings.cache_clear()
 from potluck.db.session import dispose_engine, get_engine, get_sessionmaker  # noqa: E402
 
 ROOM_TABLES = "messages, people, guest_links, groups"
+# LangGraph's, created by AsyncPostgresSaver.setup(). Group ids restart at 1
+# in every test, so yesterday's test's thread "1:<date>" must not survive.
+CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "0.0.0.0", make_url(TEST_DATABASE_URL).host}
 
 
@@ -126,6 +129,9 @@ async def db(migrated_database):
     """A clean room schema and a session on the test database."""
     async with get_engine().begin() as conn:
         await conn.execute(text(f"TRUNCATE {ROOM_TABLES} RESTART IDENTITY CASCADE"))
+        for table in CHECKPOINT_TABLES:
+            if await conn.scalar(text(f"SELECT to_regclass('{table}')")):
+                await conn.execute(text(f"TRUNCATE {table}"))
     async with get_sessionmaker()() as session:
         yield session
     # Each test gets its own event loop; an engine must not outlive its loop.
@@ -138,3 +144,34 @@ async def client():
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
         yield http
+
+
+@pytest.fixture
+def planner():
+    """The scripted planner the agent uses in this test. Configure it with
+    `planner.when("biryani", search="biryani", wanted=["chicken biryani"])`."""
+    from potluck.agent import day_plan
+    from tests.planners import ScriptedPlanner
+
+    scripted = ScriptedPlanner()
+    day_plan.set_planner(scripted)
+    return scripted
+
+
+@pytest.fixture(autouse=True)
+async def agent_sandbox():
+    """No test ever calls a real model, every test starts with a fresh fake
+    Swiggy, and the agent's background runs finish inside the test that
+    started them (they're bound to its event loop)."""
+    from potluck import agent
+    from potluck.agent import day_plan
+    from potluck.graph import close_graph
+    from potluck.swiggy import fake
+    from tests.planners import ScriptedPlanner
+
+    fake.world().reset()
+    day_plan.set_planner(ScriptedPlanner())
+    yield
+    await agent.drain()
+    await close_graph()
+    day_plan.set_planner(None)

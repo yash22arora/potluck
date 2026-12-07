@@ -41,6 +41,8 @@ USAGE = """usage: python -m potluck.scripts.probe <command> [args]
   schema <surface> <tool>           print a tool's JSON input schema
   addresses                         saved addresses, with ids you can copy
   search <query>                    search_products (needs SWIGGY_DEV_ADDRESS_ID)
+  food <query>                      search_restaurants + the first open one's menu,
+                                    raw, and what Potluck reads from them (same id)
   snapshot                          record the real tool schemas for the fake
                                     (always live, list-only, needs `make auth`)
 
@@ -113,7 +115,14 @@ async def run(argv: list[str]) -> int:
             return await _snapshot(db)
 
         if command == "status":
-            print("mode:", "DRY_RUN — talking to the fake Swiggy" if settings.dry_run else "LIVE")
+            print(
+                "mode:",
+                {
+                    "fake": "fake: talking to the fake Swiggy",
+                    "practice": "practice: real Swiggy, nothing that spends money is sent",
+                    "live": "LIVE: real Swiggy, orders are real",
+                }[settings.swiggy_mode],
+            )
             print(json.dumps(await tokens.status(db), indent=2))
             print("\nsurfaces:", json.dumps(all_urls(), indent=2))
             print("dev address id:", settings.swiggy_dev_address_id or "(unset)")
@@ -150,12 +159,17 @@ async def run(argv: list[str]) -> int:
                 _print_addresses(_payload(result))
                 return 0
 
+            if command == "food":
+                return await _food(client, rest, settings)
+
             if command == "search":
                 if not rest:
                     print("search needs a query, e.g. `search milk`")
                     return 2
                 address_id = (
-                    "addr_fake_home" if settings.dry_run else settings.swiggy_dev_address_id
+                    "addr_fake_home"
+                    if settings.swiggy_mode == "fake"
+                    else settings.swiggy_dev_address_id
                 )
                 if not address_id:
                     print(
@@ -181,6 +195,46 @@ async def run(argv: list[str]) -> int:
             print("  Open this in a browser, then run the command again:\n")
             print(f"    {_authorize_hint(exc.account_key)}\n")
             return 1
+
+
+async def _food(client, rest, settings) -> int:
+    """What real Swiggy returns for a restaurant search, next to what the graph
+    makes of it. When the room says it found nothing, or a card looks wrong,
+    this shows whether Swiggy's answer or Potluck's reading of it is the cause."""
+    from potluck.graph.food import Food, SwiggyRefused
+
+    if not rest:
+        print("food needs a query, e.g. `food biryani`")
+        return 2
+    address_id = (
+        "addr_fake_home" if settings.swiggy_mode == "fake" else settings.swiggy_dev_address_id
+    )
+    if not address_id:
+        print("food needs SWIGGY_DEV_ADDRESS_ID in .env (see `make probe c=addresses`).")
+        return 2
+    query = " ".join(rest)
+    raw = await client.call_tool(
+        Surface.FOOD, "search_restaurants", {"query": query, "addressId": address_id}
+    )
+    print("--- search_restaurants, raw (first 3000 chars)")
+    print(_render(raw)[:3000])
+    food = Food(client)
+    try:
+        restaurants = await food.restaurants(query, address_id)
+    except SwiggyRefused as exc:
+        print(f"\n--- Swiggy said no: {exc}")
+        return 1
+    print(f"\n--- what Potluck reads: {len(restaurants)} open")
+    for r in restaurants[:8]:
+        print(f"  {r['id']:<14} {r['name']}  (eta {r['eta']})")
+    if not restaurants:
+        return 1
+    menu = await food.menu(restaurants[0]["id"], address_id, [query])
+    print(f"\n--- {restaurants[0]['name']}'s menu as Potluck reads it: {len(menu)} items")
+    for m in menu[:15]:
+        stock = "" if m["in_stock"] else "  (out of stock)"
+        print(f"  {m['id']:<14} {m['name']}  ₹{m['price']}{stock}")
+    return 0
 
 
 async def _snapshot(db) -> int:
